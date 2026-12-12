@@ -10,12 +10,10 @@ LOG = "/tmp/wayland-remote"
 PORT = 8081
 SUBFOLDER = "display"
 START = "https://www.google.com"
-# 0.0.0.0 so docker's published port reaches it; the host side only publishes on 127.0.0.1
 ADDR = os.environ.get("WB_ADDR", "0.0.0.0")
 
 
 def alive(name):
-    # nothing reaps orphans in this container, so skip zombies
     out = subprocess.check_output(["ps", "-eo", "stat=,comm="], text=True)
     return any(not l.startswith("Z") and l.split()[1] == name for l in out.splitlines())
 
@@ -50,14 +48,11 @@ def start(url=None):
         spawn(["chromium", url], "chromium.log", session())
         return print(f"opened {url}")
 
-    # a clean environment: the desktop and every app in it would otherwise inherit tokens
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG") if k in os.environ}
     env["SELKIES_WAYLAND"] = "true"
     spawn(["selkies", "session", "--wayland-session", shlex.join(["chromium", url]),
            "--port", str(PORT), "--addr", ADDR, f"--subfolder={SUBFOLDER}",
            "--enable-basic-auth=false", "--allowed-origins=*", "--wm=true",
-           # quality: the defaults cap the stream near 4 Mbps and cut it further on a slow-looking path,
-           # which turns motion into blocks. Software x264 on 4 cores is also easier at 30 fps.
            "--framerate=30,8-60", "--video-crf=22,5-40", "--video-bitrate=12000,500-30000",
            "--congestion-control=false"], "selkies.log", env)
     for _ in range(80):

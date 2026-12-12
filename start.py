@@ -19,11 +19,10 @@ from pathlib import Path
 
 REPO = "doughduh/dough"
 WORKFLOW = "Release.yml"
-WAIT_LINK = 1200  # give up after this many seconds
+WAIT_LINK = 1200
 GH_POLL = 3
-LIMIT = 21600  # the workflow's 6h limit, for "time left"
+LIMIT = 21600
 PHASES = ["waiting for a runner", "starting the runner", "opening the tunnel", "building the container"]
-# keep in sync with Release.yml
 STEPS = {
     1: ("Record start time", "Check secrets", "Clone repo", "Store GitHub token"),
     2: ("Pre-build dev container", "Fetch JetBrainsMono", "Start web terminal", "Open a Cloudflare", "Publish the link"),
@@ -34,8 +33,8 @@ FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 TTY = sys.stderr.isatty()
 DIM, BOLD, ACC, RST = ("\033[2m", "\033[1m", "\033[38;2;227;123;102m", "\033[0m") if TTY else ("",) * 4
-live = False  # is the three-line progress block drawn?
-done_lines = 0  # finished-phase lines printed above it
+live = False
+done_lines = 0
 
 
 def out(s):
@@ -127,7 +126,6 @@ def use_account(want):
         name = names[c] if c is not None else next(n for n, a in found if a)
     else:
         return
-    # an env token has no stored copy to look up, so it stays as the default
     tok = gh("auth", "token", "-u", name).stdout.strip()
     if tok:
         os.environ["GH_TOKEN"] = tok
@@ -285,7 +283,6 @@ def phase_done(p, took):
 
 
 def build_status(url):
-    # how far the container build is, straight from the runner (see /api/status in server.py)
     try:
         body = urllib.request.urlopen(url + "/api/status", timeout=4).read().decode()
     except (OSError, ValueError):
@@ -337,25 +334,23 @@ def wait_for_link(rid, joined):
                     if p is None:
                         p = max(cur, 1)
                 else:
-                    p = max(cur, 0)  # no answer from GitHub: keep what we had
+                    p = max(cur, 0)
 
                 if p != cur:
                     if cur >= 0:
                         phase_done(cur, now - phase_start if time_ok else None)
                     cur, phase_start, time_ok = p, now, True
-                    # joined a run that was already going: we don't know when this phase began
                     if first and joined:
                         time_ok = False
                     first = False
 
                 if not url and fixed and cur >= 3:
-                    url = fixed  # the tunnel step is done
+                    url = fixed
                 elif not url and not fixed and cur >= 1:
                     gh("run", "download", rid, "-R", REPO, "-n", f"dough-link-{rid}", "-D", str(tmp))
                     f = tmp / "url.txt"
                     if f.is_file() and f.stat().st_size:
                         url = f.read_text().split()[0]
-                # the link only exists once the tunnel is up, even when GitHub gives no step names
                 if url and cur < 3:
                     cur = 3
                 if cur >= 4 and url:

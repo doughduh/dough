@@ -8,7 +8,6 @@
 <title>Dough</title>
 <script type="importmap">{"imports":{"@wterm/core":"/wterm/core/dist/index.js","@wterm/dom":"/wterm/dom/dist/index.js","@wterm/ghostty":"/wterm/ghostty/dist/index.js"}}</script>
 <link rel="stylesheet" href="/wterm/dom/src/terminal.css">
-<!-- blank favicon -->
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3C/svg%3E">
 <style>
   @font-face { font-family: "JBM NF"; font-weight: 400; font-style: normal; font-display: block;
@@ -31,7 +30,6 @@
   ::-webkit-scrollbar { display: none; }
   [hidden] { display: none !important; }
 
-  /* ---- login: every control is custom drawn, nothing uses browser defaults ---- */
   #login { position: fixed; inset: 0; display: grid; place-items: center; }
   .card { width: min(340px, 86vw); display: grid; gap: 14px; }
   .brand { color: var(--dim); letter-spacing: .35em; text-transform: uppercase; font-size: 11px; }
@@ -50,7 +48,6 @@
   #go:disabled { cursor: default; opacity: .5; color: var(--dim); }
   #go.ready { color: var(--accent); }
 
-  /* ---- app: tab bar + one pane per tab ---- */
   #app { position: fixed; inset: 0; display: flex; flex-direction: column; }
   #bar { flex: none; height: 32px; display: flex; border-bottom: 1px solid var(--line);
     font-size: 12px; user-select: none; }
@@ -76,7 +73,6 @@
   #stop:hover { color: var(--err); }
   #stop.arm { color: var(--accent); }
   #panes { position: relative; flex: 1; min-height: 0; }
-  /* hidden panes keep their size (visibility, not display) so the terminal stays fitted */
   .pane.wterm { position: absolute; inset: 0; visibility: hidden; padding: 0; border-radius: 0; box-shadow: none;
     --term-font-family: var(--mono); --term-font-size: 16px;
     --term-fg: #EAEFF5; --term-bg: #101318; --term-cursor: #E37B66; --term-selection-bg: #2c3342;
@@ -85,15 +81,10 @@
     --term-color-8: #98A0AE;  --term-color-9: #F09A88;  --term-color-10: #A9C29F; --term-color-11: #EBBE8A;
     --term-color-12: #A5B3C2; --term-color-13: #BFA6C2; --term-color-14: #9DB8B9; --term-color-15: #EAEFF5; }
   .pane.wterm.active { visibility: visible; }
-  /* one cursor only: the terminal's own block, so the hidden textarea has no caret. The mouse
-     pointer stays an arrow everywhere (links keep theirs on ctrl-hover). */
   .pane textarea { caret-color: transparent; }
   .pane.wterm, .pane.wterm .term-row, .pane.wterm .term-row > * { cursor: default; }
-  /* the default selection is translucent, so where two line boxes overlap it doubles up and
-     shows as stripes. An opaque colour looks the same everywhere. */
   .pane.wterm ::selection { background: var(--term-selection-bg); }
 
-  /* ---- corner controls, only visible when you reach for them ---- */
   #corner { position: fixed; right: 10px; bottom: 8px; display: flex; gap: 10px; align-items: center;
     font-size: 11px; color: var(--dim); opacity: 0; transition: opacity .2s; user-select: none; }
   body:hover #corner, #corner.show { opacity: .9; }
@@ -137,7 +128,7 @@ import { GhosttyCore } from '@wterm/ghostty';
 const $ = (id) => document.getElementById(id);
 const enc = new TextEncoder();
 
-const tabs = new Map();      // id -> tab {id, name, el, term, ws, ...}
+const tabs = new Map();
 let active = null;
 let booted = null;
 
@@ -165,7 +156,6 @@ function showLogin(msg = '') {
   $('pw').focus();
 }
 
-// The fonts are large; wait for them (briefly) so the terminal measures real cell sizes.
 async function loadFonts() {
   const faces = ['400 16px "JBM NF"', '700 16px "JBM NF"', 'italic 400 16px "JBM NF"', 'italic 700 16px "JBM NF"'];
   try {
@@ -173,7 +163,7 @@ async function loadFonts() {
       Promise.all(faces.map((f) => document.fonts.load(f, 'A'))),
       new Promise((r) => setTimeout(r, 6000)),
     ]);
-  } catch { /* fall back to the system monospace */ }
+  } catch {}
 }
 
 function ready() {
@@ -181,7 +171,6 @@ function ready() {
   return booted;
 }
 
-/* ---- tab bar ---- */
 function renderTabs() {
   const bar = $('tabs');
   bar.textContent = '';
@@ -220,7 +209,7 @@ function activate(id) {
   for (const x of tabs.values()) x.el.classList.toggle('active', x === t);
   renderTabs();
   setStatus(t.status || '');
-  try { localStorage.setItem('dough.tab', id); } catch { /* storage may be off */ }
+  try { localStorage.setItem('dough.tab', id); } catch {}
   requestAnimationFrame(() => { t.term.fit(); t.term.focus(); });
 }
 
@@ -229,7 +218,6 @@ function focusActive() {
   if (t) t.term.focus();
 }
 
-/* ---- one terminal + websocket per tab ---- */
 async function addTab({ id, name, alive }) {
   await ready();
   const el = document.createElement('div');
@@ -239,14 +227,9 @@ async function addTab({ id, name, alive }) {
   const term = new WTerm(el, { core: await GhosttyCore.load(), scrollbackLines: 5000, cursorBlink: false,
     onClipboardWrite: (text) => navigator.clipboard.writeText(text).catch(() => {}) });
   await term.init();
-  // wterm hands Tab to the page after Esc (an accessibility exit); TUIs and vim need that Tab.
   el.addEventListener('keydown', (e) => { if (e.key === 'Tab' && term.input) term.input.tabExitArmed = false; }, true);
 
-  // Ctrl+C / Ctrl+Shift+C copy a selection, plus copy-on-select; Shift+drag selects inside TUIs that grab the mouse.
   const copySel = () => { const s = term.getSelectionText(); if (s) navigator.clipboard.writeText(s).catch(() => {}); return !!s; };
-  // Ctrl+C right after a selection only copies; the app never sees it, so it isn't interrupted. A TUI
-  // repaints and wipes the DOM selection, so the selection is remembered for a few seconds instead of
-  // being looked up at the keypress. Any other key forgets it. With nothing selected it interrupts.
   let armedUntil = 0;
   el.addEventListener('keydown', (e) => {
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
@@ -266,11 +249,11 @@ async function addTab({ id, name, alive }) {
 
   term.onData = (d) => {
     if (!t.ws || t.ws.readyState !== WebSocket.OPEN) return;
-    if (t.ended) { t.ended = false; sendResize(t); return; }   // any key starts a new shell
+    if (t.ended) { t.ended = false; sendResize(t); return; }
     t.ws.send(enc.encode(d));
   };
   term.onResize = () => sendResize(t);
-  term.onTitle = (title) => {       // OSC 0/2; the shell sets it to the directory
+  term.onTitle = (title) => {
     const next = title.trim() || t.base;
     if (next !== t.name) { t.name = next; renderTabs(); }
   };
@@ -291,7 +274,6 @@ async function newTab() {
   }
 }
 
-// Remove a tab from this page only (the server side is already gone, or about to be).
 function dropTab(id) {
   const t = tabs.get(id);
   if (!t) return;
@@ -321,14 +303,12 @@ $('tabs').addEventListener('click', (e) => {
   const t = el && tabs.get(el.dataset.id);
   if (!t) return;
   if (!e.target.closest('.x')) { activate(t.id); return; }
-  // two-step close, so a stray click can't kill a running job
   if (t.armed || t.ended) { closeTab(t.id); return; }
   t.armed = true;
   renderTabs();
   setTimeout(() => { t.armed = false; if (tabs.has(t.id)) renderTabs(); }, 2500);
 });
 
-/* ---- time left in the run, and a way to stop the workflow ---- */
 let run = { left: null, at: 0, stoppable: false };
 let stopArmed = false, stopping = false;
 
@@ -351,14 +331,14 @@ function paintRun() {
 }
 async function syncRun() {
   try { const r = await api('/api/run'); run = { left: r.left, at: Date.now(), stoppable: r.stoppable }; }
-  catch { /* keep counting from the last sync */ }
+  catch {}
   paintRun();
 }
 setInterval(() => { if (!$('app').hidden) paintRun(); }, 1000);
 setInterval(() => { if (!$('app').hidden && !stopping) syncRun(); }, 60000);
 
 $('stop').addEventListener('click', async () => {
-  if (!stopArmed) {                       // two steps, so it can't be hit by accident
+  if (!stopArmed) {
     stopArmed = true; paintRun();
     setTimeout(() => { stopArmed = false; paintRun(); }, 3000);
     return;
@@ -377,7 +357,7 @@ async function startApp() {
   $('app').hidden = false;
   syncRun();
   await ready();
-  if (tabs.size) {                       // came back after the session expired: reattach
+  if (tabs.size) {
     for (const t of tabs.values()) {
       if (!t.ws || t.ws.readyState > 1) { clearTimeout(t.timer); t.retry = 0; connect(t); }
     }
@@ -385,7 +365,7 @@ async function startApp() {
     return;
   }
   let list = [];
-  try { list = (await api('/api/tabs')).tabs; } catch { /* handled below */ }
+  try { list = (await api('/api/tabs')).tabs; } catch {}
   if (!list.length) {
     try { list = [await api('/api/tabs', 'POST')]; }
     catch { showLogin('could not start a shell'); return; }
@@ -402,8 +382,6 @@ function sendResize(t) {
   }
 }
 
-// Coalesce bursts of output into one write per frame, so a flood of small chunks
-// (build logs, `cat bigfile`) doesn't make the terminal re-render for every one.
 function queueWrite(t, chunk) {
   t.wbuf.push(chunk); t.wsize += chunk.length;
   if (!t.wraf) t.wraf = requestAnimationFrame(() => flushWrites(t));
@@ -414,7 +392,7 @@ function flushWrites(t) {
   const out = t.wbuf.length === 1 ? t.wbuf[0] : new Uint8Array(t.wsize);
   if (t.wbuf.length > 1) { let o = 0; for (const c of t.wbuf) { out.set(c, o); o += c.length; } }
   t.wbuf = []; t.wsize = 0;
-  if (t.hint) { t.hint = false; clearInterval(t.spin); t.term.write('\r\x1b[2K'); }   // wipe the spinner
+  if (t.hint) { t.hint = false; clearInterval(t.spin); t.term.write('\r\x1b[2K'); }
   t.term.write(out);
 }
 
@@ -430,14 +408,14 @@ function connect(t) {
     t.status = '';
     if (t.id === active) setStatus('');
     t.wbuf = []; t.wsize = 0;
-    t.quietUntil = performance.now() + 800;   // the scrollback replay isn't "new output"
-    t.term.write('\x1bc');                    // clear; the server replays the scrollback
-    if (t.fresh) {                            // a new shell takes a moment: spin instead of looking stuck
+    t.quietUntil = performance.now() + 800;
+    t.term.write('\x1bc');
+    if (t.fresh) {
       t.fresh = false; t.hint = true;
       let i = 0;
       t.spin = setInterval(() => t.term.write(`\r\x1b[2m${'⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[i++ % 10]}\x1b[0m`), 80);
     }
-    sendResize(t);                            // first resize also starts the shell if none is running
+    sendResize(t);
     if (t.id === active) t.term.focus();
   };
   ws.onmessage = (ev) => {
@@ -457,7 +435,6 @@ function connect(t) {
     if (t.closing || t.ws !== ws) return;
     if (stopping) { setStatus('workflow stopped'); return; }
     if (!(await authed())) { showLogin('session expired'); return; }
-    // closed from another browser? then there is nothing to reconnect to
     const list = await api('/api/tabs').then((r) => r.tabs).catch(() => null);
     if (list && !list.some((m) => m.id === t.id)) { dropTab(t.id); return; }
     const wait = Math.min(1000 * 2 ** t.retry++, 10000);
@@ -467,11 +444,6 @@ function connect(t) {
   };
 }
 
-/* ---- keys the browser normally keeps for itself --------------------------------
-   Ctrl+W / Ctrl+T / Ctrl+N and friends are reserved by the browser and a page cannot
-   intercept them in a normal tab. In fullscreen, Chromium browsers let a page lock the
-   keyboard (Keyboard Lock API), which hands those keys to the page. So: one click on
-   "capture keys" enters fullscreen and locks. Firefox and Safari have no such API. */
 const capBtn = $('capture');
 const canLock = !!(navigator.keyboard && navigator.keyboard.lock);
 
@@ -486,7 +458,7 @@ async function setCapture(on) {
       if (document.fullscreenElement) await document.exitFullscreen();
       localStorage.removeItem('dough.capture');
     }
-  } catch { /* needs a user gesture, or the browser refused */ }
+  } catch {}
   refreshCapture();
 }
 function refreshCapture() {
@@ -502,12 +474,10 @@ document.addEventListener('fullscreenchange', () => {
   setTimeout(focusActive, 50);
 });
 
-// If Ctrl+W still slips through in a normal tab, the browser asks before closing.
 window.addEventListener('beforeunload', (e) => {
   if ([...tabs.values()].some((t) => t.ws && t.ws.readyState === WebSocket.OPEN)) { e.preventDefault(); e.returnValue = ''; }
 });
 
-/* ---- copy the MCP connector link ---- */
 $('mcp').addEventListener('click', async () => {
   const b = $('mcp');
   try {
@@ -518,7 +488,6 @@ $('mcp').addEventListener('click', async () => {
   setTimeout(() => { b.textContent = 'mcp'; }, 1500);
 });
 
-// Highlight the button once there is something to submit.
 $('pw').addEventListener('input', () => $('go').classList.toggle('ready', !!$('pw').value));
 
 $('form').addEventListener('submit', async (e) => {
@@ -527,7 +496,7 @@ $('form').addEventListener('submit', async (e) => {
   $('go').disabled = true;
   $('err').textContent = '';
   const wantCapture = localStorage.getItem('dough.capture') === '1';
-  if (wantCapture) setCapture(true);            // still inside the click/enter gesture
+  if (wantCapture) setCapture(true);
   let res;
   try {
     res = await fetch('/api/login', {

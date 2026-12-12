@@ -26,24 +26,19 @@ from aiohttp import web
 CONTAINER = os.environ.get("DOUGH_CONTAINER", "norithh")
 USER = "norith"
 WORKDIR = "/home/norith/dev"
-DEFAULT_MAX = 3000          # chars returned per command unless Claude asks for more
+DEFAULT_MAX = 3000
 HARD_MAX = 20000
-MAX_TIMEOUT = 90            # Cloudflare cuts requests at ~100s; run long jobs with nohup
-SHARE = Path.home() / "dev" / ".share"  # `get` in the container drops downloads here
+MAX_TIMEOUT = 90
+SHARE = Path.home() / "dev" / ".share"
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\r")
 _SEM = asyncio.Semaphore(4)
 _ids = itertools.count(1)
 
-# Sent once on connect; MCP clients put this in Claude's context, so keep it tiny.
-# Full rules live in ~/.agents/AGENTS.md.
 INSTRUCTIONS = (
     "First run `handoff`. Before each step `handoff add \"doing: X\"`, after it `handoff add \"done: X\"`. "
     "Read ~/.agents/AGENTS.md. `tools` lists helpers."
 )
 
-# Runs inside the container: append the command (first 200 chars, one line) to the handoff
-# trail, keep the last 200, run it, then tag the line with the exit code when it failed.
-# `handoff` itself is not logged.
 _RUN = r"""
 case "$1" in handoff*) ;; *)
   d="$HOME/dev/.agents"; mkdir -p "$d"
@@ -137,7 +132,7 @@ async def _handle(msg: dict) -> dict | None:
         return {"jsonrpc": "2.0", "id": None,
                 "error": {"code": -32600, "message": "invalid request"}}
     mid, method = msg.get("id"), msg.get("method", "")
-    if mid is None:                       # notification: no reply
+    if mid is None:
         return None
 
     def ok(result):
@@ -165,7 +160,7 @@ async def _handle(msg: dict) -> dict | None:
             return err(-32602, "unknown tool")
         try:
             text, is_err = await fn(p.get("arguments") or {})
-        except Exception as e:            # keep the connector alive on any bad call
+        except Exception as e:
             text, is_err = f"{type(e).__name__}: {e}"[:300], True
         return ok({"content": [{"type": "text", "text": text}], "isError": is_err})
     return err(-32601, "method not found")
@@ -176,7 +171,7 @@ def routes(password: str) -> list[web.RouteDef]:
 
     async def endpoint(request: web.Request) -> web.Response:
         if not hmac.compare_digest(request.match_info["tok"].encode(), tok.encode()):
-            return web.Response(status=404)           # look like nothing is here
+            return web.Response(status=404)
         try:
             body = await request.json()
         except Exception:

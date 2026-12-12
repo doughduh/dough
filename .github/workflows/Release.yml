@@ -12,7 +12,7 @@ on:
 
 permissions:
   contents: read
-  actions: write   # lets the web terminal's "Stop the workflow?" prompt cancel this run
+  actions: write
 
 jobs:
   Dough:
@@ -25,8 +25,6 @@ jobs:
       VENV: /home/runner/venv
 
     steps:
-      # A run can't delete itself, so each run clears the finished ones before it.
-      # Failed runs stay, because their logs are what you need to see why.
       - name: Remove earlier runs
         continue-on-error: true
         env:
@@ -39,8 +37,6 @@ jobs:
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" >/dev/null 2>&1 && echo "deleted run #$id"
           done || true
 
-      # The 6h limit counts from the start of the job; the web terminal reads this
-      # to show how much time is left.
       - name: Record start time
         run: date +%s > "$HOME/dough.started"
 
@@ -82,7 +78,6 @@ jobs:
             > "$HOME/prebuild.log" 2>&1 < /dev/null &
           echo "prebuild running in the background (pid $!)"
 
-      # Not fatal: without it the page falls back to the system monospace font.
       - name: Fetch JetBrainsMono Nerd Font
         continue-on-error: true
         run: |
@@ -106,8 +101,6 @@ jobs:
       - name: Start web terminal (wterm, loopback only)
         env:
           DOUGH_PASSWORD: ${{ secrets.pass }}
-          # Used only by the runner shell's "Stop the workflow?" prompt, and never
-          # passed into the container.
           DOUGH_CANCEL_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -145,14 +138,11 @@ jobs:
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x "$HOME/cloudflared"
 
-          # Fixed address: a named tunnel (secret cf_token) on OIR_URL.
-          # Otherwise a quick tunnel, whose address changes every run.
           if [[ -n "${TUNNEL_TOKEN:-}" && -n "${DOUGH_URL:-}" ]]; then
             setsid nohup "$HOME/cloudflared" tunnel --no-autoupdate run \
               > "$HOME/cloudflared.log" 2>&1 < /dev/null &
             URL="${DOUGH_URL%/}"
           else
-            # Quick tunnels are sometimes refused (429), and cloudflared then exits.
             for wait in 15 45 90 0; do
               setsid nohup "$HOME/cloudflared" tunnel --no-autoupdate \
                 --url "http://127.0.0.1:$WEB_PORT" \
@@ -180,7 +170,6 @@ jobs:
 
           fi
 
-          # The new hostname can take a few seconds to resolve.
           reachable=false
           for _ in $(seq 1 30); do
             if curl -fsS -o /dev/null "$URL/healthz" 2>/dev/null; then reachable=true; break; fi
@@ -204,9 +193,6 @@ jobs:
             echo "| Lifetime | 6h max; the link is fixed only with cf_token and OIR_URL set |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Quick tunnels only: their address changes every run, so start.py reads it from an artifact
-      # (downloadable while the run is still going). With OIR_URL set the address is fixed and
-      # start.py reads the variable instead. The link alone is useless without the password.
       - name: Publish the link for start.py
         if: ${{ vars.OIR_URL == '' }}
         uses: actions/upload-artifact@v4
@@ -215,8 +201,6 @@ jobs:
           path: /home/runner/link/url.txt
           retention-days: 1
 
-      # start.py only prints the link once this step has passed, so the page opens
-      # straight into a shell instead of a build log.
       - name: Wait for the container
         run: |
           for _ in $(seq 1 450); do

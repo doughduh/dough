@@ -44,11 +44,10 @@ CMD = os.environ.get("DOUGH_CMD", "python3 web/Session.py")
 CWD = os.environ.get("DOUGH_CWD", str(HERE.parent))
 
 SCROLLBACK = 256 * 1024
-MAX_BACKLOG = 4 * 1024 * 1024   # unsent bytes per browser before it is dropped and resyncs
+MAX_BACKLOG = 4 * 1024 * 1024
 TOKEN_TTL = 8 * 3600
 MAX_TABS = 12
 
-# The GitHub Actions run this server lives in (all unset when run locally).
 RUN_ID = os.environ.get("GITHUB_RUN_ID", "")
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
 CANCEL_TOKEN = os.environ.get("DOUGH_CANCEL_TOKEN", "")
@@ -56,10 +55,8 @@ RUN_LIMIT = int(os.environ.get("DOUGH_LIMIT_SECONDS", str(6 * 3600)))
 STARTED_FILE = Path(os.environ.get("DOUGH_STARTED_FILE", str(Path.home() / "dough.started")))
 BOOTED = time.time()
 
-# Where the background container build writes its log (see the workflow).
 PREBUILD_LOG = Path(os.environ.get("DOUGH_PREBUILD_LOG", str(Path.home() / "prebuild.log")))
 
-# Plain-English names for the Dockerfile steps, matched against the RUN command.
 STEP_LABELS = [
     (r"pacman -Syu", "installing system packages"),
     (r"selkies", "installing the desktop streamer"),
@@ -82,22 +79,20 @@ _STEP_LEGACY = re.compile(r"^Step (\d+)/(\d+) : (.*)$")
 _OUT_LINE = re.compile(r"^#\d+ \d+\.\d+ (.+)$")
 MAX_FAILS = 5
 LOCKOUT_SECONDS = 300
-GLOBAL_MAX_FAILS = 20      # across all addresses, so many IPs can't dodge the limit
+GLOBAL_MAX_FAILS = 20
 GLOBAL_WINDOW = 600
 COOKIE = "dough"
 
 FAILS: dict[str, tuple[int, float]] = {}
 GLOBAL_FAILS: list[float] = []
-TRUSTED: set[str] = set()       # addresses that already logged in; the global limit skips them
+TRUSTED: set[str] = set()
 
 
 def client_ip(request: web.Request) -> str:
-    # Cloudflare sets this header and overwrites any value the client sent.
     return request.headers.get("CF-Connecting-IP") or request.remote or "?"
 
 
 def sign(exp: str) -> str:
-    # signed by the password, so the cookie survives a restart of the runner
     return hmac.new(PASSWORD.encode(), f"session{exp}".encode(), "sha256").hexdigest()
 
 
@@ -117,7 +112,7 @@ class Client:
     def __init__(self, ws: web.WebSocketResponse):
         self.ws = ws
         self.queue: asyncio.Queue = asyncio.Queue()
-        self.backlog = 0            # bytes queued but not yet sent
+        self.backlog = 0
         self.dropped = False
         self.task = asyncio.ensure_future(self._pump())
 
@@ -134,8 +129,6 @@ class Client:
             pass
 
     def _drop(self) -> None:
-        # A browser that can't keep up would otherwise make this queue grow without
-        # bound. Cut it loose; the page reconnects and gets the scrollback replayed.
         self.dropped = True
         self.queue = asyncio.Queue()
         self.backlog = 0
@@ -201,13 +194,9 @@ class Session:
         if not data:
             self._reap()
             return
-        # fish 4 asks the terminal for its attributes (DA1) at startup and waits 10s if nothing
-        # answers. The browser terminal doesn't, so answer for it.
         if b"\x1b[c" in data or b"\x1b[0c" in data:
             self.write(b"\x1b[?62;22c")
         self.scrollback += data
-        # Trim in big steps: deleting from the front of a bytearray copies the rest,
-        # so doing it on every read burns CPU under heavy output.
         if len(self.scrollback) > SCROLLBACK * 2:
             del self.scrollback[: len(self.scrollback) - SCROLLBACK]
         for c in list(self.clients):
@@ -230,7 +219,6 @@ class Session:
         self._wait(pid, 0)
 
     def _wait(self, pid: int, tries: int) -> None:
-        # Never block the event loop on a shell that is slow to exit.
         try:
             done, status = os.waitpid(pid, os.WNOHANG)
         except ChildProcessError:
@@ -274,9 +262,6 @@ class Session:
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, px, py))
 
     def kill(self) -> None:
-        # The shell is a session leader, so its pid is also its process group id.
-        # Signal the group: the docker-exec child holds the pty open, and without
-        # this the shell would never see EOF and would leak.
         if not self.alive:
             return
         pid = self.pid
@@ -287,7 +272,7 @@ class Session:
                 self._signal(pid, sig)
 
     def _signal_if_current(self, pid: int, sig: int) -> None:
-        if self.pid == pid:           # not reaped, so the pid can't have been reused
+        if self.pid == pid:
             self._signal(pid, sig)
 
     @staticmethod
@@ -438,7 +423,7 @@ def build_progress() -> dict:
         m = _STEP_BUILDKIT.match(l) or _STEP_LEGACY.match(l)
         if m:
             step, total, cmd = int(m.group(1)), int(m.group(2)), m.group(3)
-            last = ""          # output of the previous step is stale now
+            last = ""
         m = _OUT_LINE.match(l)
         if m:
             last = m.group(1)
@@ -454,8 +439,6 @@ def build_progress() -> dict:
 
 
 async def build_status(request: web.Request) -> web.Response:
-    # Unauthenticated on purpose: start.py polls it before you have logged in. It only
-    # says how far the container build has got.
     info = build_progress()
     body = "".join(f"{k}={v}\n" for k, v in info.items())
     return web.Response(text=body, content_type="text/plain", headers={"Cache-Control": "no-store"})
@@ -527,14 +510,11 @@ async def ws_handler(request: web.Request) -> web.StreamResponse:
 
 DESKTOP_START = asyncio.Lock()
 UPSTREAM: aiohttp.ClientSession | None = None
-# not forwarded either way; the length and encoding are redone per hop
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
        "transfer-encoding", "upgrade", "host", "content-length", "cookie", "origin",
        "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol"}
 
 
-# The tab shows "Display" and no icon. Selkies sets its own title and icon, and may set them again
-# later, so the page is rewritten here and a small script keeps them that way.
 PAGE_SCRIPT = (b'<link rel="icon" href="data:,"><script>(()=>{const T="Display",I="data:,";'
                b'const fix=()=>{if(document.title!==T)document.title=T;'
                b'document.querySelectorAll("link[rel*=icon]").forEach(l=>{if(l.getAttribute("href")!==I)l.setAttribute("href",I)})};'
@@ -548,8 +528,6 @@ def rewrite_page(body: bytes) -> bytes:
 
 
 async def desktop_start() -> None:
-    # The desktop isn't started with the container; start it on first use.
-    # `start` is a no-op when it is already up.
     async with DESKTOP_START:
         proc = await asyncio.create_subprocess_exec(
             "docker", "exec", "-u", "norith", CONTAINER, "wayland-browser", "start",
@@ -579,7 +557,6 @@ async def display(request: web.Request) -> web.StreamResponse:
     url = f"http://127.0.0.1:{SELKIES_PORT}{request.path_qs}"
     headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP}
     if not tail and not is_ws:
-        # the page itself is rewritten below, so it must arrive whole and uncompressed
         for k in [k for k in headers if k.lower() in ("accept-encoding", "if-none-match", "if-modified-since")]:
             del headers[k]
 

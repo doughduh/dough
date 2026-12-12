@@ -14,7 +14,6 @@ USER = "norith"
 HOME = f"/home/{USER}"
 BIN = f"{HOME}/.local/bin"
 HERE = Path(__file__).resolve().parent
-# once present inside the container, every later tab is a single `docker exec`
 READY = "/tmp/.dough-ready"
 
 DOCKERFILE = r"""FROM archlinux:latest AS base
@@ -29,12 +28,10 @@ RUN pacman -Syu --noconfirm && \
         zig clang unzip p7zip unrar xz bzip2 zstd lz4 libarchive && \
     pacman -Scc --noconfirm
 
-# self-contained build: bundles its own compositor, so no sway/window manager is needed
 RUN mkdir -p /opt/selkies && \
     curl -fsSL https://github.com/selkies-project/selkies/releases/download/2.3.0/selkies-2.3.0-x86_64-linux-gnu.tar.gz \
     | tar -xz -C /opt/selkies --strip-components=1
 
-# uBlock Origin Lite (the MV2 original no longer runs on Chromium), and google as the start page
 RUN mkdir -p /etc/chromium/policies/managed && \
     echo '{"ExtensionInstallForcelist":["ddkjiahejlhfcafbddmgiahcphecmpfh"],"RestoreOnStartup":4,"RestoreOnStartupURLs":["https://www.google.com"]}' \
     > /etc/chromium/policies/managed/dough.json
@@ -54,7 +51,6 @@ ENV RIPGREP_CONFIG_PATH="/home/norith/.config/ripgreprc"
 ENV PATH="/opt/selkies/bin:/home/norith/.opencode/bin:/home/norith/.local/bin:/home/norith/.cargo/bin:${PATH}"
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# separate stages so buildkit runs the slow independent installs in parallel
 FROM base AS rust
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --no-modify-path
 
@@ -82,7 +78,6 @@ RUN mkdir -p /home/norith/.config/fish && \
 set -g fish_greeting
 fish_config prompt choose arrow >/dev/null
 
-# The web terminal names each tab after the shell's title: show just the directory.
 function fish_title
     if test "$PWD" = "$HOME"
         echo "~"
@@ -125,15 +120,12 @@ NUEOF
 
 RUN curl -fsSL https://x.ai/cli/install.sh | bash
 
-# dpath: there is no TTY during a build, so name the shells explicitly instead
-# of letting the installer try to show its picker.
 RUN curl -fsSL https://raw.githubusercontent.com/norithh/dpath/main/install.sh | sh -s -- both
 
 RUN curl -fsSL https://raw.githubusercontent.com/norithh/lantern/main/install.sh | sh
 
 RUN curl -fsSL https://raw.githubusercontent.com/norithh/yoink/cli/install.sh | sh
 
-# horizon-free: the latest release tarball is a single binary at its root.
 RUN mkdir -p /home/norith/.local/bin \
     && curl -fsSL https://github.com/0CYBER/horizon-free/releases/latest/download/horizon-launcher-linux-x86_64.tar.gz \
        | tar xz -C /home/norith/.local/bin \
@@ -146,7 +138,6 @@ WORKDIR /home/norith/dev
 CMD ["sleep", "infinity"]
 """
 
-# git identity, and strip attribution from commits
 GIT_SETUP = r'''      mkdir -p ~/.config/git/hooks && cp ~/.local/bin/commit-msg ~/.config/git/hooks/commit-msg
       chmod +x ~/.config/git/hooks/commit-msg
       git config --global core.hooksPath ~/.config/git/hooks
@@ -186,7 +177,6 @@ def login():
     if not tokens:
         print("WARNING: no TOKEN or ~/.token, gh/git will be unauthenticated.", file=sys.stderr)
         return
-    # gh makes the latest login active, so the first token goes last
     for i, token in reversed(list(enumerate(tokens, 1))):
         if not docker("exec", "-i", "-u", USER, CONTAINER, "gh", "auth", "login", "--with-token", input=token.encode()):
             print(f"WARNING: token {i} was rejected", file=sys.stderr)
@@ -194,7 +184,6 @@ def login():
 
 
 def build_image():
-    # ~/dev is bind-mounted, so the container user needs the runner's uid
     uid = os.getuid() or 1000
     docker("build", "-t", IMAGE, "--build-arg", f"HOST_UID={uid}", "-",
            quiet=False, input=DOCKERFILE.encode(), check=True)
@@ -228,7 +217,6 @@ def ensure_container():
         inside("bash", "-c", GIT_SETUP)
         inside("bash", "-c", 'printf %s "$1" > ~/.config/chromium-flags.conf', "_", CHROMIUM_FLAGS)
 
-        # notes for the agents inside: any *.md at the repo root
         for md in HERE.parents[1].glob("*.md"):
             docker("exec", "-i", "-u", USER, CONTAINER, "sh", "-c",
                    f'cat > "{HOME}/.agents/$1"', "_", md.name, input=md.read_bytes())

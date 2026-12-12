@@ -29,13 +29,11 @@ def stop_workflow():
     if cancel.returncode:
         print(f"{RED}cancel failed{RST}")
         return False
-    # the runner takes a few seconds to go down; don't flicker back to the prompt
     time.sleep(60)
     return True
 
 
 os.chdir(ROOT)
-# a handler, not SIG_IGN, so child shells still get ctrl-c
 signal.signal(signal.SIGINT, lambda *_: None)
 
 subprocess.run([sys.executable, DAWG])

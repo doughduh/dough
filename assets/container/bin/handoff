@@ -6,7 +6,6 @@ import subprocess, sys, time
 from pathlib import Path
 
 DEV = Path.home() / "dev"
-# under ~/dev so it survives a container reset
 STORE = DEV / ".agents"
 NOTES, CMDS = STORE / "handoff.md", STORE / "cmds.log"
 
@@ -20,7 +19,6 @@ def git(repo, *args):
 
 
 def interrupted():
-    # a "doing: X" with no later "done: X" is a step that was cut off
     open_ = []
     for line in tail(NOTES, 200):
         text = line.split("] ", 1)[-1]
