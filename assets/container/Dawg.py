@@ -58,6 +58,11 @@ FROM base AS node
 RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent freebuff  pnpm && \
     curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
 RUN pi install npm:@maxpaulus/pi-cline && rm -rf ~/.npm
+RUN for s in JuliusBrussee/caveman:caveman DietrichGebert/ponytail:ponytail \
+        vercel-labs/agent-skills:web-design-guidelines anthropics/skills:frontend-design rknall/claude-skills:svg-logo-designer \
+        https://uizze.sh/:ui-taste; do \
+        DISABLE_TELEMETRY=1 npx -y skills add "${s%:*}" -s "${s##*:}" -g -y --copy -a opencode || exit 1; \
+    done && rm -rf ~/.npm
 
 FROM base AS native
 RUN mkdir -p ~/.local/bin
