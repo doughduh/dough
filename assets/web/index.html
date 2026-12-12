@@ -477,10 +477,6 @@ document.addEventListener('fullscreenchange', () => {
   setTimeout(focusActive, 50);
 });
 
-window.addEventListener('beforeunload', (e) => {
-  if ([...tabs.values()].some((t) => t.ws && t.ws.readyState === WebSocket.OPEN)) { e.preventDefault(); e.returnValue = ''; }
-});
-
 $('mcp').addEventListener('click', async () => {
   const b = $('mcp');
   try {
