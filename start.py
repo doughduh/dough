@@ -45,6 +45,23 @@ def _margins():
 
 PAD, TOP = _margins() if TTY else ("", 0)
 live = False
+saved = None
+
+
+def echo(on):
+    """keys and wheel scrolls would print over the progress view; ctrl-c still works"""
+    global saved
+    if not sys.stdin.isatty():
+        return
+    fd = sys.stdin.fileno()
+    if on and saved:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
+        saved = None
+    elif not on and not saved:
+        saved = termios.tcgetattr(fd)
+        quiet = termios.tcgetattr(fd)
+        quiet[3] &= ~(termios.ECHO | termios.ICANON)
+        termios.tcsetattr(fd, termios.TCSANOW, quiet)
 
 
 def out(s):
@@ -73,6 +90,7 @@ def clear():
     global live
     if live:
         out("\033[?1049l")
+        echo(True)
         live = False
 
 
@@ -91,6 +109,7 @@ def draw(lines):
     width = min(cols - 2, BLOCK)
     pad = " " * ((cols - width) // 2)
     if not live:
+        echo(False)
         out("\033[?1049h")
         cursor(False)
         live = True
@@ -501,6 +520,7 @@ def main():
         sys.exit(not stop())
 
     atexit.register(cursor, True)
+    atexit.register(clear)
     cursor(False)
     out("\n" * TOP)
     say(f"{BOLD}dough{RST} {DIM}{REPO}{RST}")
