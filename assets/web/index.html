@@ -444,6 +444,9 @@ function connect(t) {
   };
 }
 
+window.addEventListener('focus', focusActive);
+document.addEventListener('click', () => { if (!$('app').hidden && !String(getSelection())) focusActive(); });
+
 const capBtn = $('capture');
 const canLock = !!(navigator.keyboard && navigator.keyboard.lock);
 

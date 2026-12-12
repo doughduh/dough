@@ -166,6 +166,10 @@ async def _handle(msg: dict) -> dict | None:
     return err(-32601, "method not found")
 
 
+def file_sig(tok: str, name: str) -> str:
+    return hmac.new(tok.encode(), name.encode(), "sha256").hexdigest()[:32]
+
+
 def routes(password: str) -> list[web.RouteDef]:
     tok = token(password)
 
@@ -187,7 +191,7 @@ def routes(password: str) -> list[web.RouteDef]:
 
     async def download(request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        if not hmac.compare_digest(request.match_info["tok"].encode(), tok.encode()) \
+        if not hmac.compare_digest(request.match_info["sig"].encode(), file_sig(tok, name).encode()) \
            or (SHARE / name).name != name:
             return web.Response(status=404)
         p = SHARE / name
@@ -197,7 +201,7 @@ def routes(password: str) -> list[web.RouteDef]:
         return web.FileResponse(p, headers={"Content-Disposition": f'attachment; filename="{safe}"'})
 
     return [web.post("/mcp/{tok}", endpoint), web.get("/mcp/{tok}", not_allowed),
-            web.get("/f/{tok}/{name}", download)]
+            web.get("/f/{sig}/{name}", download)]
 
 
 def publish_token(password: str) -> None:

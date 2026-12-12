@@ -34,6 +34,8 @@ FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 TTY = sys.stderr.isatty()
 DIM, BOLD, ACC, RST = ("\033[2m", "\033[1m", "\033[38;2;227;123;102m", "\033[0m") if TTY else ("",) * 4
 BLOCK = 46
+EST = [10, 10, 50, 300]  # seconds per phase, from a real run
+CACHE = Path.home() / ".cache" / "dough-timings.json"
 
 
 def _margins():
@@ -43,7 +45,6 @@ def _margins():
 
 PAD, TOP = _margins() if TTY else ("", 0)
 live = False
-done_lines = 0
 
 
 def out(s):
@@ -71,7 +72,7 @@ def cursor(show):
 def clear():
     global live
     if live:
-        out("\r\033[2K\n\033[2K\n\033[2K\033[2A\r")
+        out("\033[?1049l")
         live = False
 
 
@@ -81,12 +82,20 @@ def die(s):
     sys.exit(1)
 
 
-def draw(*lines):
+def draw(lines):
+    """(text, colour) rows, centred on the alternate screen; colour None is preformatted"""
     global live
-    if TTY:
+    if not TTY:
+        return
+    cols, rows = shutil.get_terminal_size()
+    width = min(cols - 2, BLOCK)
+    pad = " " * ((cols - width) // 2)
+    if not live:
+        out("\033[?1049h")
         cursor(False)
-        out("\r\033[2K%s\n\033[2K%s\n\033[2K%s\033[2A\r" % tuple(PAD + l for l in lines))
         live = True
+    body = "\n".join(f"\033[2K{pad}{s}" if c is None else f"\033[2K{pad}{c}{trunc(s, width)}{RST}" for s, c in lines)
+    out("\033[H" + "\033[2K\n" * max(0, (rows - len(lines)) // 2) + body + "\033[J")
 
 
 def clock(s):
@@ -103,8 +112,9 @@ def trunc(s, n):
     return s if len(s) <= n else s[:n - 1] + "…"
 
 
-def bar(i, n, w=10):
-    return "▰" * (i * w // n) + "▱" * (w - i * w // n) if n > 0 else ""
+def bar(i, n, w):
+    f = i * w // n if n > 0 else 0
+    return f"{ACC}{'━' * f}{RST}{DIM}{'─' * (w - f)}{RST}"
 
 
 def gh(*args):
@@ -288,11 +298,61 @@ def phase_of(step):
     return next((p for p, names in STEPS.items() if step.startswith(names)), None)
 
 
-def phase_done(p, took):
-    global done_lines
-    clear()
-    say(f"  {PHASES[p]}" + (f"  {DIM}{clock(took)}{RST}" if took is not None else ""))
-    done_lines += 1
+def estimates():
+    try:
+        e = [float(x) for x in json.loads(CACHE.read_text())]
+        if len(e) == len(EST):
+            return e
+    except (OSError, ValueError, TypeError):
+        pass
+    return list(EST)
+
+
+def remember(est, took):
+    try:
+        CACHE.parent.mkdir(parents=True, exist_ok=True)
+        CACHE.write_text(json.dumps([(e + took[i]) / 2 if i in took else e for i, e in enumerate(est)]))
+    except OSError:
+        pass
+
+
+def details(cur, step, st):
+    if cur == 0:
+        return ["queued on GitHub, waiting for a free runner"]
+    if cur in (1, 2):
+        return [f"GitHub step: {step}"]
+    state = st.get("state")
+    if state == "building":
+        rows = [st.get("label") or "building the image"]
+        if st.get("of"):
+            i, n = int(st.get("step") or 0), int(st["of"])
+            rows.append(f"image step {i} of {n}")
+        return rows + [st.get("line", "")]
+    if state == "starting":
+        return ["image built, starting the container"]
+    if st.get("error"):
+        return [f"can't read build progress ({st['error']})"]
+    return ["waiting for the container to finish building"]
+
+
+def screen(rid, cur, in_phase, now, est, took, step, st, frame):
+    rows = [(f"dough · {REPO} · run #{rid}", BOLD), ("", "")]
+    if cur < 0:
+        return rows + [(f"{frame} contacting GitHub", ACC)]
+    for i, name in enumerate(PHASES):
+        if i < cur:
+            rows.append((f"✔ {name:<28}{clock(int(took[i])) if i in took else ''}", ""))
+        elif i > cur:
+            rows.append((f"· {name:<28}~{clock(int(est[i]))}", DIM))
+        else:
+            rows.append((f"{frame} {name:<28}{clock(in_phase)} of ~{clock(int(est[i]))}", ACC))
+            rows += [(f"    {d}", DIM) for d in (details(cur, step, st) + ["", ""])[:3]]
+    total = int(sum(est))
+    done = int(sum(est[:cur]) + min(in_phase, est[cur]))
+    left = total - done
+    eta = f"~{clock(left)} left" if in_phase <= est[cur] or left else "taking longer than usual"
+    return rows + [("", ""), (f"{bar(done, total, BLOCK - 6)} {done * 100 // total:>3}%", None),
+                   (f"{clock(now)} elapsed · {eta}", "")]
 
 
 def build_status(url):
@@ -334,7 +394,7 @@ def wait_for_link(rid, joined):
     cur, phase_start, time_ok, first = -1, 0, True, True
     last_gh = last_st = -99
     url, step, st, spin, finish = "", "", {}, 0, False
-    width = shutil.get_terminal_size().columns - 8 - len(PAD)
+    est, took = estimates(), {}
     try:
         while True:
             now = int(time.monotonic() - t0)
@@ -354,7 +414,10 @@ def wait_for_link(rid, joined):
 
                 if p != cur:
                     if cur >= 0:
-                        phase_done(cur, now - phase_start if time_ok else None)
+                        if time_ok:
+                            took[cur] = now - phase_start
+                        if not TTY:
+                            say(f"  {PHASES[cur]}" + (f"  {clock(now - phase_start)}" if time_ok else ""))
                     cur, phase_start, time_ok = p, now, True
                     if first and joined:
                         time_ok = False
@@ -380,34 +443,16 @@ def wait_for_link(rid, joined):
 
             if finish:
                 clear()
-                if TTY and done_lines:
-                    out(f"\033[{done_lines}A\033[J")
+                if not joined:
+                    if 0 <= cur < len(PHASES) and time_ok:
+                        took[cur] = now - phase_start
+                    remember(est, took)
                 return url, now
             if now >= WAIT_LINK:
                 die(f"gave up after {clock(now)}. gh run view {rid} -R {REPO} --web")
 
-            l2 = l3 = ""
-            if cur == 0:
-                l2 = "queued on GitHub, waiting for a free runner"
-            elif cur in (1, 2):
-                l2 = step
-            elif cur == 3:
-                state = st.get("state")
-                if state == "building":
-                    l2 = st.get("label") or "building the image"
-                    if st.get("of"):
-                        i, n = int(st.get("step") or 0), int(st["of"])
-                        l2 += f"   {bar(i, n)} {i}/{n}"
-                    l3 = st.get("line", "")
-                elif state == "starting":
-                    l2 = "starting the container"
-                elif st.get("error"):
-                    l2 = f"can't read build progress ({st['error']})"
-                else:
-                    l2 = "waiting for the container to finish building"
-            label = "contacting github" if cur < 0 else PHASES[cur]
-            draw(f"  {ACC}{FRAMES[spin % len(FRAMES)]}{RST} {label}  {DIM}{clock(now)}{RST}",
-                 f"    {DIM}{trunc(l2, width)}{RST}", f"    {DIM}{trunc(l3, width)}{RST}")
+            draw(screen(rid, min(cur, 3), now - phase_start, now, est, took, step, st,
+                        FRAMES[spin % len(FRAMES)]))
             spin += 1
             time.sleep(0.08)
     finally:

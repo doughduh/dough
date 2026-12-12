@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """get PATH  text: print it. Binary, big file or folder (zipped): print a download link."""
-import os
-import shutil, sys
+import hmac, os, shutil, sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -23,6 +22,7 @@ else:
     shutil.copy(path, share / name)
 try:
     base, token = os.environ.get("DOUGH_MCP", "").split("/mcp/")
-    print(f"{base}/f/{token}/{quote(name)}")
+    sig = hmac.new(token.encode(), name.encode(), "sha256").hexdigest()[:32]
+    print(f"{base}/f/{sig}/{quote(name)}")
 except ValueError:
     print(share / name)

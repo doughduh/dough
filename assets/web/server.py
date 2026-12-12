@@ -79,13 +79,9 @@ _STEP_LEGACY = re.compile(r"^Step (\d+)/(\d+) : (.*)$")
 _OUT_LINE = re.compile(r"^#\d+ \d+\.\d+ (.+)$")
 MAX_FAILS = 5
 LOCKOUT_SECONDS = 300
-GLOBAL_MAX_FAILS = 20
-GLOBAL_WINDOW = 600
 COOKIE = "dough"
 
 FAILS: dict[str, tuple[int, float]] = {}
-GLOBAL_FAILS: list[float] = []
-TRUSTED: set[str] = set()
 
 
 def client_ip(request: web.Request) -> str:
@@ -328,12 +324,9 @@ async def login(request: web.Request) -> web.Response:
         return web.json_response({"error": "bad origin"}, status=403)
     ip = client_ip(request)
     now = time.monotonic()
-    GLOBAL_FAILS[:] = [x for x in GLOBAL_FAILS if now - x < GLOBAL_WINDOW]
     for k in [k for k, (_, until) in FAILS.items() if until < now]:
         del FAILS[k]
     count, locked_until = FAILS.get(ip, (0, 0.0))
-    if len(GLOBAL_FAILS) >= GLOBAL_MAX_FAILS and ip not in TRUSTED:
-        return web.json_response({"error": "too many attempts, try later"}, status=429)
     if count >= MAX_FAILS and now < locked_until:
         return web.json_response({"error": "too many attempts, try later"}, status=429)
     try:
@@ -343,7 +336,6 @@ async def login(request: web.Request) -> web.Response:
     given = str(data.get("password", "")).encode()
     if hmac.compare_digest(given, PASSWORD.encode()):
         FAILS.pop(ip, None)
-        TRUSTED.add(ip)
         exp = str(int(time.time()) + TOKEN_TTL)
         token = f"{exp}.{sign(exp)}"
         resp = web.json_response({"ok": True})
@@ -358,7 +350,6 @@ async def login(request: web.Request) -> web.Response:
         )
         return resp
     FAILS[ip] = (count + 1, now + LOCKOUT_SECONDS)
-    GLOBAL_FAILS.append(now)
     await asyncio.sleep(1)
     return web.json_response({"error": "wrong password"}, status=401)
 
@@ -559,6 +550,7 @@ async def display(request: web.Request) -> web.StreamResponse:
     if not tail and not is_ws:
         for k in [k for k in headers if k.lower() in ("accept-encoding", "if-none-match", "if-modified-since")]:
             del headers[k]
+        headers["Accept-Encoding"] = "identity"
 
     if not is_ws:
         try:
