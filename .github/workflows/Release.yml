@@ -204,10 +204,11 @@ jobs:
             echo "| Lifetime | 6h max; the link is fixed only with cf_token and OIR_URL set |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Artifacts are downloadable while the run is still going, which is how
-      # start.py finds the link (early: start.py then follows the container build through /api/status).
-      # The link alone is useless without the password.
+      # Quick tunnels only: their address changes every run, so start.py reads it from an artifact
+      # (downloadable while the run is still going). With OIR_URL set the address is fixed and
+      # start.py reads the variable instead. The link alone is useless without the password.
       - name: Publish the link for start.py
+        if: ${{ vars.OIR_URL == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: dough-link-${{ github.run_id }}

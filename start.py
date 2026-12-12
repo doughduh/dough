@@ -304,11 +304,18 @@ def fail(rid, conclusion):
     sys.exit(1)
 
 
+def fixed_url():
+    """the OIR_URL repo variable: with the named tunnel the address never changes"""
+    r = gh("variable", "get", "OIR_URL", "-R", REPO)
+    return r.stdout.strip().rstrip("/") if r.returncode == 0 else ""
+
+
 def wait_for_link(rid, joined):
     """Follow the run phase by phase until the container is built. Returns (link, seconds).
 
-    The workflow publishes the tunnel address as an artifact, which can be downloaded while
-    the run is still going."""
+    With OIR_URL set the address is that variable. Otherwise the workflow publishes the quick
+    tunnel address as an artifact, which can be downloaded while the run is still going."""
+    fixed = fixed_url()
     tmp = Path(tempfile.mkdtemp())
     t0 = time.monotonic()
     cur, phase_start, time_ok, first = -1, 0, True, True
@@ -341,7 +348,9 @@ def wait_for_link(rid, joined):
                         time_ok = False
                     first = False
 
-                if not url and cur >= 1:
+                if not url and fixed and cur >= 3:
+                    url = fixed  # the tunnel step is done
+                elif not url and not fixed and cur >= 1:
                     gh("run", "download", rid, "-R", REPO, "-n", f"dough-link-{rid}", "-D", str(tmp))
                     f = tmp / "url.txt"
                     if f.is_file() and f.stat().st_size:
