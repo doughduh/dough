@@ -244,14 +244,21 @@ async function addTab({ id, name, alive }) {
 
   // Ctrl+C / Ctrl+Shift+C copy a selection, plus copy-on-select; Shift+drag selects inside TUIs that grab the mouse.
   const copySel = () => { const s = term.getSelectionText(); if (s) navigator.clipboard.writeText(s).catch(() => {}); return !!s; };
-  // Ctrl+C with text selected only copies; the app never sees it (so it isn't cancelled). Without a
-  // selection it is the usual interrupt. The selection is cleared after, so the next Ctrl+C interrupts.
+  // Ctrl+C right after a selection only copies; the app never sees it, so it isn't interrupted. A TUI
+  // repaints and wipes the DOM selection, so the selection is remembered for a few seconds instead of
+  // being looked up at the keypress. Any other key forgets it. With nothing selected it interrupts.
+  let armedUntil = 0;
   el.addEventListener('keydown', (e) => {
-    if (e.key.toLowerCase() !== 'c' || !e.ctrlKey || e.altKey || e.metaKey || !copySel()) return;
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+    const isCopy = e.key.toLowerCase() === 'c' && e.ctrlKey && !e.altKey && !e.metaKey;
+    const armed = Date.now() < armedUntil;
+    if (!isCopy) { armedUntil = 0; return; }
+    if (!copySel() && !armed) return;
+    armedUntil = 0;
     e.preventDefault(); e.stopPropagation();
     window.getSelection()?.removeAllRanges();
   }, true);
-  el.addEventListener('mouseup', () => setTimeout(copySel));
+  el.addEventListener('mouseup', () => setTimeout(() => { if (copySel()) armedUntil = Date.now() + 15000; }));
 
   const t = { id, name, base: name, fresh: alive === false, hint: false, el, term, ws: null, ended: false, retry: 0, timer: 0, status: '',
               unread: false, armed: false, closing: false, quietUntil: 0, wbuf: [], wsize: 0, wraf: 0 };
