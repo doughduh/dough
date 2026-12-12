@@ -33,6 +33,15 @@ FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 TTY = sys.stderr.isatty()
 DIM, BOLD, ACC, RST = ("\033[2m", "\033[1m", "\033[38;2;227;123;102m", "\033[0m") if TTY else ("",) * 4
+BLOCK = 46
+
+
+def _margins():
+    cols, rows = shutil.get_terminal_size()
+    return " " * max(0, (cols - BLOCK) // 2), max(0, (rows - 8) // 2)
+
+
+PAD, TOP = _margins() if TTY else ("", 0)
 live = False
 done_lines = 0
 
@@ -43,6 +52,10 @@ def out(s):
 
 
 def say(s=""):
+    if s.startswith("\r\033[2K"):
+        s = "\r\033[2K" + PAD + s[5:]
+    elif s:
+        s = PAD + s
     out(s + "\n")
 
 
@@ -72,7 +85,7 @@ def draw(*lines):
     global live
     if TTY:
         cursor(False)
-        out("\r\033[2K%s\n\033[2K%s\n\033[2K%s\033[2A\r" % lines)
+        out("\r\033[2K%s\n\033[2K%s\n\033[2K%s\033[2A\r" % tuple(PAD + l for l in lines))
         live = True
 
 
@@ -321,7 +334,7 @@ def wait_for_link(rid, joined):
     cur, phase_start, time_ok, first = -1, 0, True, True
     last_gh = last_st = -99
     url, step, st, spin, finish = "", "", {}, 0, False
-    width = shutil.get_terminal_size().columns - 8
+    width = shutil.get_terminal_size().columns - 8 - len(PAD)
     try:
         while True:
             now = int(time.monotonic() - t0)
@@ -444,6 +457,7 @@ def main():
 
     atexit.register(cursor, True)
     cursor(False)
+    out("\n" * TOP)
     say(f"{BOLD}dough{RST} {DIM}{REPO}{RST}")
     rid, joined = choose_run()
     try:
