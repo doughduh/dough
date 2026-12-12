@@ -533,6 +533,20 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
        "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol"}
 
 
+# The tab shows "Display" and no icon. Selkies sets its own title and icon, and may set them again
+# later, so the page is rewritten here and a small script keeps them that way.
+PAGE_SCRIPT = (b'<link rel="icon" href="data:,"><script>(()=>{const T="Display",I="data:,";'
+               b'const fix=()=>{if(document.title!==T)document.title=T;'
+               b'document.querySelectorAll("link[rel*=icon]").forEach(l=>{if(l.getAttribute("href")!==I)l.setAttribute("href",I)})};'
+               b'fix();new MutationObserver(fix).observe(document.head,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:["href"]});})()</script>')
+
+
+def rewrite_page(body: bytes) -> bytes:
+    body = re.sub(rb"<title>.*?</title>", b"<title>Display</title>", body, count=1, flags=re.S)
+    body = re.sub(rb'<link[^>]*rel="[^"]*icon[^"]*"[^>]*>', b"", body)
+    return body.replace(b"</head>", PAGE_SCRIPT + b"</head>", 1)
+
+
 async def desktop_start() -> None:
     # The desktop isn't started with the container; start it on first use.
     # `start` is a no-op when it is already up.
@@ -564,12 +578,19 @@ async def display(request: web.Request) -> web.StreamResponse:
         UPSTREAM = aiohttp.ClientSession(auto_decompress=False, timeout=aiohttp.ClientTimeout(total=None, sock_connect=5))
     url = f"http://127.0.0.1:{SELKIES_PORT}{request.path_qs}"
     headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP}
+    if not tail and not is_ws:
+        # the page itself is rewritten below, so it must arrive whole and uncompressed
+        for k in [k for k in headers if k.lower() in ("accept-encoding", "if-none-match", "if-modified-since")]:
+            del headers[k]
 
     if not is_ws:
         try:
             async with UPSTREAM.request(request.method, url, data=await request.read(), headers=headers, allow_redirects=False) as r:
                 body = await r.read()
                 out = {k: v for k, v in r.headers.items() if k.lower() not in HOP}
+                if not tail and r.status == 200 and r.headers.get("Content-Type", "").startswith("text/html"):
+                    body = rewrite_page(body)
+                    out = {k: v for k, v in out.items() if k.lower() not in ("etag", "last-modified", "content-encoding")}
                 return web.Response(status=r.status, body=body, headers=out)
         except aiohttp.ClientError:
             return web.Response(status=502)
