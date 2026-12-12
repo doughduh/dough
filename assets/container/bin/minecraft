@@ -1,0 +1,10 @@
+#!/bin/sh
+# minecraft [ARGS]: demo on the /display desktop, ARGS replace --demo (see portablemc start -h)
+[ $# = 0 ] && set -- --demo
+wayland-browser start >/dev/null || exit
+s=$(ls -t /tmp/selkies-session-*/wayland-? | head -n 1)
+mkdir -p /tmp/out
+# native wayland: GL has no matching visual under xwayland
+XDG_RUNTIME_DIR=${s%/*} WAYLAND_DISPLAY=${s##*/} SDL_VIDEODRIVER=wayland \
+    nohup portablemc start "$@" >/tmp/out/minecraft.log 2>&1 &
+echo "log: /tmp/out/minecraft.log"

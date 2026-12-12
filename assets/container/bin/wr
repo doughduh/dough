@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""wr FILE  <stdin>  writes stdin as the whole file"""
+import sys
+from pathlib import Path
+
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
+path = Path(sys.argv[1])
+path.parent.mkdir(parents=True, exist_ok=True)
+path.write_bytes(sys.stdin.buffer.read())
+print(".")
