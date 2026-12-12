@@ -506,7 +506,7 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
        "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol"}
 
 
-PAGE_SCRIPT = (b'<link rel="icon" href="data:,"><script>(()=>{const T="Display",I="data:,";'
+PAGE_SCRIPT = (b'<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E"><script>(()=>{const T="Display",I="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E";'
                b'const fix=()=>{if(document.title!==T)document.title=T;'
                b'document.querySelectorAll("link[rel*=icon]").forEach(l=>{if(l.getAttribute("href")!==I)l.setAttribute("href",I)})};'
                b'fix();new MutationObserver(fix).observe(document.head,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:["href"]});})()</script>')
