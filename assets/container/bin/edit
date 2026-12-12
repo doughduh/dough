@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""edit FILE < "old\\n=====\\nnew"  replace exactly one match; empty old writes the whole file"""
+import re, sys
+from pathlib import Path
+
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
+path = Path(sys.argv[1])
+text = sys.stdin.read().removesuffix("\n")
+sep = re.search(r"(^|\n)=====(\n|$)", text)
+if not sep:
+    sys.exit("missing ===== separator")
+old, new = text[:sep.start()], text[sep.end():]
+if not old:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(new + "\n")
+else:
+    if not path.is_file():
+        sys.exit(f"not found: {path}")
+    body = path.read_bytes().decode()
+    if body.count(old) != 1:
+        sys.exit(f"{body.count(old)} matches, need 1")
+    path.write_bytes(body.replace(old, new).encode())
+print(".")

@@ -1,0 +1,8 @@
+#!/bin/sh
+[ $# = 0 ] && set -- --demo
+wayland-browser start >/dev/null || exit
+s=$(ls -t /tmp/selkies-session-*/wayland-? | head -n 1)
+mkdir -p /tmp/out
+XDG_RUNTIME_DIR=${s%/*} WAYLAND_DISPLAY=${s##*/} SDL_VIDEODRIVER=wayland \
+    nohup portablemc start "$@" >/tmp/out/minecraft.log 2>&1 &
+echo "log: /tmp/out/minecraft.log"

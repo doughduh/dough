@@ -1,0 +1,5 @@
+#!/bin/sh
+[ $# -ge 1 ] || { echo "usage: job CMD" >&2; exit 1; }
+base=${DOUGH_MCP%/mcp/*}
+id=$(curl -fsS "$base/api/job" -H "X-Dough-Token: ${DOUGH_MCP##*/mcp/}" --data-urlencode "cmd=$*" --data-urlencode "cwd=$PWD") || exit 1
+echo "$base/$id"

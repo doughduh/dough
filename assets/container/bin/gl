@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""gl PATTERN [dir]  files matching a glob (e.g. '*.py'), max 100"""
+import subprocess, sys
+
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
+pattern = sys.argv[1]
+flags = ["-g", "-p"] if "/" in pattern else ["-g"]
+r = subprocess.run(["fd", "-H", "-E", ".git", *flags, pattern, *(sys.argv[2:3] or ["."])],
+                   capture_output=True, text=True)
+lines = (r.stdout + r.stderr).splitlines()
+print("\n".join(lines[:100]))
+if len(lines) > 100:
+    print(f"[{len(lines) - 100} more]")
