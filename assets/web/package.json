@@ -1,0 +1,9 @@
+{
+  "name": "dough-web",
+  "private": true,
+  "description": "Browser front end for the Dough runner shell (wterm).",
+  "dependencies": {
+    "@wterm/dom": "^0.6.1",
+    "@wterm/ghostty": "^0.6.1"
+  }
+}

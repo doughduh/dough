@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""get PATH  text: print it. Binary, big file or folder (zipped): print a download link."""
+import os
+import shutil, sys
+from pathlib import Path
+from urllib.parse import quote
+
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
+path = Path(sys.argv[1]).resolve()
+if not path.exists():
+    sys.exit(f"not found: {sys.argv[1]}")
+share = Path.home() / "dev" / ".share"
+name = path.name
+if path.is_file() and path.stat().st_size <= 200_000 and b"\0" not in path.read_bytes()[:8192]:
+    sys.stdout.buffer.write(path.read_bytes())
+    sys.exit()
+share.mkdir(parents=True, exist_ok=True)
+if path.is_dir():
+    shutil.make_archive(str(share / name), "zip", path.parent, name)
+    name += ".zip"
+else:
+    shutil.copy(path, share / name)
+try:
+    base, token = os.environ.get("DOUGH_MCP", "").split("/mcp/")
+    print(f"{base}/f/{token}/{quote(name)}")
+except ValueError:
+    print(share / name)

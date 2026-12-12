@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+print("""\
+rd FILE [s] [e]   numbered lines (400 max)
+edit FILE <<'X'   old / ===== / new / X   (one exact match; empty old = write file)
+wr FILE <<'X'     stdin becomes the file
+gl 'GLOB' [dir]   find files (100 max)
+rg PATTERN [path] search (ripgrep)
+handoff [add T]   resume notes, uncommitted work, last commands
+get PATH          text, or a download link for binaries/folders
+put FILE <<'X'    stdin becomes the file (same as wr)
+Max 90s per call: for long jobs use `nohup CMD >/tmp/out/x.log 2>&1 &` then `tail`.
+Success prints "." Long output is cut; the full log is in /tmp/out/.""")

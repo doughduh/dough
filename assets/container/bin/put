@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+"""put FILE  <stdin>  same as wr"""
+import os, sys
+
+os.execvp("wr", ["wr", *sys.argv[1:]])

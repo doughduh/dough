@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""git hook: strip AI attribution from commit messages."""
+import re, sys
+from pathlib import Path
+
+BANNED = re.compile(
+    r"^(Co-Authored-By|Claude-Session):|Generated with.*(Claude|Anthropic|\bAI\b)"
+    r"|^🤖|noreply@anthropic\.com|claude\.ai/code", re.I)
+path = Path(sys.argv[1])
+kept = [l for l in path.read_text().splitlines() if not BANNED.search(l)]
+path.write_text("\n".join(kept).rstrip() + "\n")
