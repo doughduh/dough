@@ -55,7 +55,11 @@ def start(url=None):
     env["SELKIES_WAYLAND"] = "true"
     spawn(["selkies", "session", "--wayland-session", shlex.join(["chromium", url]),
            "--port", str(PORT), "--addr", ADDR, f"--subfolder={SUBFOLDER}",
-           "--enable-basic-auth=false", "--allowed-origins=*", "--wm=true"], "selkies.log", env)
+           "--enable-basic-auth=false", "--allowed-origins=*", "--wm=true",
+           # quality: the defaults cap the stream near 4 Mbps and cut it further on a slow-looking path,
+           # which turns motion into blocks. Software x264 on 4 cores is also easier at 30 fps.
+           "--framerate=30,8-60", "--video-crf=22,5-40", "--video-bitrate=12000,500-30000",
+           "--congestion-control=false"], "selkies.log", env)
     for _ in range(80):
         if listening():
             return print(f"started on :{PORT}/{SUBFOLDER}/ (log: {LOG}/selkies.log)")
