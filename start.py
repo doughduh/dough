@@ -17,7 +17,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-REPO = "norithh/oir"
+REPO = "doughduh/dough"
 WORKFLOW = "Release.yml"
 WAIT_LINK = 1200  # give up after this many seconds
 GH_POLL = 3
