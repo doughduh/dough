@@ -283,10 +283,13 @@ def phase_done(p, took):
 
 
 def build_status(url):
+    req = urllib.request.Request(url + "/api/status", headers={"User-Agent": "Mozilla/5.0 (dough start.py)"})
     try:
-        body = urllib.request.urlopen(url + "/api/status", timeout=4).read().decode()
-    except (OSError, ValueError):
-        return {}
+        body = urllib.request.urlopen(req, timeout=4).read().decode()
+    except urllib.error.HTTPError as e:
+        return {"error": f"HTTP {e.code}"}
+    except (OSError, ValueError) as e:
+        return {"error": type(e).__name__}
     return dict(l.split("=", 1) for l in body.splitlines() if "=" in l)
 
 
@@ -358,7 +361,8 @@ def wait_for_link(rid, joined):
 
             if url and cur == 3 and now - last_st >= 2:
                 last_st = now
-                st = build_status(url) or st
+                got = build_status(url)
+                st = {**st, "error": got["error"]} if "error" in got else got
                 finish = finish or st.get("state") == "ready"
 
             if finish:
@@ -384,6 +388,8 @@ def wait_for_link(rid, joined):
                     l3 = st.get("line", "")
                 elif state == "starting":
                     l2 = "starting the container"
+                elif st.get("error"):
+                    l2 = f"can't read build progress ({st['error']})"
                 else:
                     l2 = "waiting for the container to finish building"
             label = "contacting github" if cur < 0 else PHASES[cur]
