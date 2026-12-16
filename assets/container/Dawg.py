@@ -120,6 +120,8 @@ NUEOF
 
 RUN curl -fsSL https://x.ai/cli/install.sh | bash
 
+RUN curl -fsSL https://t3.codes/install.sh | sh
+
 RUN curl -fsSL https://raw.githubusercontent.com/norithh/dpath/main/install.sh | sh -s -- both
 
 RUN curl -fsSL https://raw.githubusercontent.com/norithh/lantern/main/install.sh | sh
