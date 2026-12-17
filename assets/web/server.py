@@ -322,6 +322,75 @@ async def mcp_link(request: web.Request) -> web.Response:
     return web.json_response({"path": f"/mcp/{mcp.token(PASSWORD)}"})
 
 
+OCLINK = r"""#!/usr/bin/env bash
+# oclink - print the T3 Code OpenCode settings for this Dough runner
+set -euo pipefail
+PWFILE="$HOME/.opencode-server-password"
+CF="$HOME/.local/bin/cloudflared"
+PORT=4096
+LOG="$HOME/.oclink-tunnel.log"
+
+if [ ! -x "$CF" ]; then
+  mkdir -p "$HOME/.local/bin"
+  curl -fsSL --max-time 60 -o "$CF" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+  chmod +x "$CF"
+fi
+
+if [ ! -s "$PWFILE" ]; then
+  python3 -c "import secrets;open('$PWFILE','w').write(secrets.token_hex(24))"
+  chmod 600 "$PWFILE"
+fi
+PW=$(cat "$PWFILE")
+
+if ! curl -fsS --max-time 3 -u "opencode:$PW" "http://127.0.0.1:$PORT/api/info" >/dev/null 2>&1; then
+  OPENCODE_SERVER_PASSWORD="$PW" setsid nohup opencode serve --hostname 0.0.0.0 --port "$PORT" > "$HOME/.oclink-opencode.log" 2>&1 < /dev/null &
+  for _ in $(seq 1 20); do
+    curl -fsS --max-time 2 -u "opencode:$PW" "http://127.0.0.1:$PORT/api/info" >/dev/null 2>&1 && break
+    sleep 1
+  done
+fi
+
+url_from() { grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$1" 2>/dev/null | grep -v '^https://api\.' | head -n1 || true; }
+URL=""
+for f in "$LOG" /tmp/opcf.log; do URL=$(url_from "$f"); [ -n "$URL" ] && break; done
+
+if [ -z "$URL" ] || ! pgrep -f "cloudflared tunnel --no-autoupdate --url http://127.0.0.1:$PORT" >/dev/null; then
+  rm -f "$LOG"
+  setsid nohup "$CF" tunnel --no-autoupdate --url "http://127.0.0.1:$PORT" > "$LOG" 2>&1 < /dev/null &
+  for _ in $(seq 1 20); do
+    URL=$(url_from "$LOG")
+    [ -n "$URL" ] && break
+    sleep 1
+  done
+fi
+
+echo
+echo "T3 Code -> Settings -> Providers -> OpenCode"
+echo "Server URL:      $URL"
+echo "Server password: $PW"
+echo
+"""
+
+
+async def oc_link(request: web.Request) -> web.Response:
+    """Return the container's OpenCode tunnel URL + password for T3 Code."""
+    if not is_authed(request):
+        return web.Response(status=401)
+    code, _ = await mcp._docker(
+        ["bash", "-c", "mkdir -p ~/.local/bin && cat > ~/.local/bin/oclink && chmod +x ~/.local/bin/oclink"],
+        stdin=OCLINK.encode(), timeout=30,
+    )
+    if code:
+        return web.json_response({"error": "could not install oclink in the container"}, status=500)
+    code, out = await mcp._docker(["~/.local/bin/oclink"], timeout=100)
+    text = out.decode("utf-8", "replace")
+    url = re.search(r"Server URL:\s+(\S+)", text)
+    password = re.search(r"Server password:\s+(\S+)", text)
+    if not url or not password:
+        return web.json_response({"error": "oclink did not return a link", "detail": text[-300:]}, status=500)
+    return web.json_response({"url": url.group(1), "password": password.group(1)})
+
+
 async def login(request: web.Request) -> web.Response:
     if not same_origin(request):
         return web.json_response({"error": "bad origin"}, status=403)
@@ -635,6 +704,7 @@ def make_app() -> web.Application:
     app.router.add_get("/health", health)
     app.router.add_get("/api/me", me)
     app.router.add_get("/api/mcp", mcp_link)
+    app.router.add_get("/api/oc", oc_link)
     app.router.add_post("/api/login", login)
     app.router.add_get("/api/tabs", tabs_list)
     app.router.add_post("/api/tabs", tabs_create)

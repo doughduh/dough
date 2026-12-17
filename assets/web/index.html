@@ -60,8 +60,8 @@
   .tab .x { all: unset; cursor: pointer; min-width: 14px; padding: 0 2px; text-align: center; opacity: 0; }
   .tab:hover .x, .tab.active .x { opacity: .6; }
   .tab .x:hover { opacity: 1; color: var(--accent-hi); }
-  #display, #mcp { all: unset; cursor: pointer; align-self: center; flex: none; padding: 0 4px 0 14px; color: var(--dim); font-size: 11px; white-space: nowrap; transition: color .15s; }
-  #display:hover, #mcp:hover { color: var(--fg); }
+  #display, #mcp, #oc { all: unset; cursor: pointer; align-self: center; flex: none; padding: 0 4px 0 14px; color: var(--dim); font-size: 11px; white-space: nowrap; transition: color .15s; }
+  #display:hover, #mcp:hover, #oc:hover { color: var(--fg); }
   .tab .x.arm { opacity: 1; color: var(--accent); }
   #add { all: unset; cursor: pointer; padding: 0 14px; display: flex; align-items: center;
     color: var(--dim); font-size: 16px; transition: color .15s; }
@@ -109,6 +109,7 @@
 <div id="app" hidden>
   <div id="bar">
     <div id="tabs"></div>
+    <button id="oc" type="button" title="Copy the OpenCode server URL + password for T3 Code">opencode</button>
     <button id="mcp" type="button" title="Copy the MCP connector link">mcp</button>
     <a id="display" href="/display/" target="_blank" rel="noopener" title="Remote desktop (starts on first open)">display</a>
     <div id="run" hidden><span id="left"></span><button id="stop" type="button" title="Stop the GitHub workflow (shuts everything down)">stop</button></div>
@@ -503,6 +504,25 @@ $('mcp').addEventListener('click', async () => {
     b.textContent = 'copied';
   } catch { b.textContent = 'failed'; }
   setTimeout(() => { b.textContent = 'mcp'; }, 1500);
+});
+
+$('oc').addEventListener('click', async () => {
+  const b = $('oc');
+  try {
+    const r = await fetch('/api/oc', { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'could not get OpenCode link');
+    const text = 'T3 Code -> Settings -> Providers -> OpenCode\n'
+      + 'Server URL:      ' + d.url + '\n'
+      + 'Server password: ' + d.password;
+    await navigator.clipboard.writeText(text);
+    setStatus('OpenCode link copied - paste it into the other machine\'s T3 Code');
+    b.textContent = 'copied';
+  } catch (e) {
+    b.textContent = 'failed';
+    setStatus(e.message || 'could not get OpenCode link');
+  }
+  setTimeout(() => { b.textContent = 'opencode'; }, 1800);
 });
 
 $('pw').addEventListener('input', () => $('go').classList.toggle('ready', !!$('pw').value));
