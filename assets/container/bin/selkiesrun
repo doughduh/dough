@@ -1,0 +1,10 @@
+#!/bin/sh
+# selkiesrun APP [args...] - run an app in the Selkies desktop
+[ $# -ge 1 ] || { echo "usage: selkiesrun APP [args...]" >&2; exit 1; }
+wayland-browser start >/dev/null || exit
+s=$(ls -t /tmp/selkies-session-*/wayland-? | head -n 1)
+mkdir -p /tmp/out
+name=$(basename "$1")
+XDG_RUNTIME_DIR=${s%/*} WAYLAND_DISPLAY=${s##*/} GDK_BACKEND=wayland \
+    setsid nohup "$@" > "/tmp/out/$name.log" 2>&1 < /dev/null &
+echo "log: /tmp/out/$name.log"

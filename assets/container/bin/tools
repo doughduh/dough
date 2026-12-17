@@ -10,5 +10,6 @@ get PATH          text, or a download link for binaries/folders
 put FILE <<'X'    stdin becomes the file (same as wr)
 wayland-browser start|shot   desktop at /display
 minecraft [args]  run the game on it (demo by default)
+selkiesrun APP    run an app on the desktop (e.g. selkiesrun thunar)
 Max 90s per call: for long jobs use `job CMD` (runs in a new web terminal tab, prints its link).
 Success prints "." Long output is cut; the full log is in /tmp/out/.""")
