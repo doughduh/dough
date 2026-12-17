@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# oclink - print the T3 Code OpenCode settings for this Dough runner
-# Copy the two lines into another machine: Settings -> Providers -> OpenCode
+# oclink - OpenCode tunnel link for T3 Code (interactive TUI in a terminal)
+#   c  copy URL + password      p  copy fish command that adds the provider
+#   q  quit
 set -euo pipefail
 
 PWFILE="$HOME/.opencode-server-password"
@@ -44,8 +45,41 @@ if [ -z "$URL" ] || ! pgrep -f "cloudflared tunnel --no-autoupdate --url http://
   done
 fi
 
-echo
-echo "T3 Code -> Settings -> Providers -> OpenCode"
-echo "Server URL:      $URL"
-echo "Server password: $PW"
-echo
+TEXT="Server URL:      $URL
+Server password: $PW"
+FISH="python3 -c 'import json,pathlib; p=pathlib.Path.home()/\".t3/userdata/settings.json\"; d=json.loads(p.read_text()); d.setdefault(\"providerInstances\",{}).setdefault(\"opencode\",{}).update(serverUrl=\"$URL\",serverPassword=\"$PW\"); p.write_text(json.dumps(d,indent=2))'"
+
+# No terminal (pipes, MCP, scripts): just print the two lines.
+if [[ ! -t 0 || ! -t 1 ]]; then
+  printf '%s\n' "$TEXT"
+  exit 0
+fi
+
+copy() { printf '\033]52;c;%s\007' "$(printf '%s' "$1" | base64 -w0)"; }
+msg='ready'
+show() {
+  printf '\033[2J\033[H'
+  printf 'OpenCode tunnel for T3 Code\r\n\r\n'
+  printf '  URL: %s\r\n' "$URL"
+  printf '  PW:  %s\r\n\r\n' "$PW"
+  printf '  [c] copy URL + password\r\n'
+  printf '  [p] copy fish command (adds the provider on another machine)\r\n'
+  printf '  [q] quit\r\n\r\n'
+  printf '  %s\r\n' "$msg"
+}
+
+old=$(stty -g)
+stty -echo -icanon min 1 time 0
+trap 'stty "$old"; printf "\r\n"' EXIT
+while :; do
+  show
+  IFS= read -r -n1 key || break
+  case "$key" in
+    c|C) copy "$TEXT"; msg='copied URL + password' ;;
+    p|P) copy "$FISH"; msg='copied fish command' ;;
+    q|Q|$'\003') break ;;
+  esac
+done
+stty "$old"
+trap - EXIT
+printf '\r\n'
