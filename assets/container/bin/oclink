@@ -63,7 +63,7 @@ show() {
   printf '  URL: %s\r\n' "$URL"
   printf '  PW:  %s\r\n\r\n' "$PW"
   printf '  [c] copy URL + password\r\n'
-  printf '  [p] copy fish command (adds the provider on another machine)\r\n'
+  printf '  [p] copy fish command\r\n'
   printf '  [q] quit\r\n\r\n'
   printf '  %s\r\n' "$msg"
 }
