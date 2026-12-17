@@ -47,7 +47,7 @@ fi
 
 TEXT="Server URL:      $URL
 Server password: $PW"
-FISH="python3 -c 'import json,pathlib; p=pathlib.Path.home()/\".t3/userdata/settings.json\"; d=json.loads(p.read_text()); d.setdefault(\"providerInstances\",{}).setdefault(\"opencode\",{}).update(serverUrl=\"$URL\",serverPassword=\"$PW\"); p.write_text(json.dumps(d,indent=2))'"
+FISH="python3 -c 'import json,pathlib; p=pathlib.Path.home()/\".t3/userdata/settings.json\"; d=json.loads(p.read_text()); i=d.setdefault(\"providerInstances\",{}).setdefault(\"dough\",{}); i.update(driver=\"opencode\",displayName=\"Dough\",enabled=True,serverUrl=\"$URL\",serverPassword=\"$PW\"); i.setdefault(\"config\",{}).update(serverUrl=\"$URL\",serverPassword=\"$PW\"); p.write_text(json.dumps(d,indent=2))'"
 
 # No terminal (pipes, MCP, scripts): just print the two lines.
 if [[ ! -t 0 || ! -t 1 ]]; then
