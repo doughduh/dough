@@ -48,6 +48,6 @@ Style:
 
 ## Doing the work
 - Logo, UI, web or frontend work: also read and use the matching skill in `~/.agents/skills`.
-- In the Dough container, also read `~/.agents/dough.md`.
+- In the Dough Docker container, also read `~/.agents/dough.md`; outside it, don't.
 - Ask only when a wrong guess is expensive. Otherwise pick the sensible default and say so in one line.
 - Verify with the cheapest check that proves it works.
