@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # oclink - OpenCode tunnel link for T3 Code (interactive TUI in a terminal)
-#   c  copy URL + password      p  copy fish command that adds the provider
+#   c  copy URL + password      a  copy 'ocproxy add' command for the main Dough
+#   p  copy fish command that adds the provider
 #   q  quit
 set -euo pipefail
 
@@ -51,6 +52,8 @@ TEXT="Server URL:      $URL
 Server password: $PW"
 FISH="python3 -c 'import json,pathlib; p=pathlib.Path.home()/\".t3/userdata/settings.json\"; d=json.loads(p.read_text()); i=d.setdefault(\"providerInstances\",{}).setdefault(\"dough\",{}); i.update(driver=\"opencode\",displayName=\"Dough\",enabled=True,serverUrl=\"$URL\",serverPassword=\"$PW\"); i.setdefault(\"config\",{}).update(serverUrl=\"$URL\",serverPassword=\"$PW\"); p.write_text(json.dumps(d,indent=2))'"
 
+ADD="ocproxy add '$URL' '$PW'"
+
 # No terminal (pipes, MCP, scripts): just print the two lines.
 if [[ ! -t 0 || ! -t 1 ]]; then
   printf '%s\n' "$TEXT"
@@ -65,6 +68,7 @@ show() {
   printf '  URL: %s\r\n' "$URL"
   printf '  PW:  %s\r\n\r\n' "$PW"
   printf '  [c] copy URL + password\r\n'
+  printf '  [a] copy ocproxy add command\r\n'
   printf '  [p] copy fish command\r\n'
   printf '  [q] quit\r\n\r\n'
   printf '  %s\r\n' "$msg"
@@ -78,6 +82,7 @@ while :; do
   IFS= read -r -n1 key || break
   case "$key" in
     c|C) copy "$TEXT"; msg='copied URL + password' ;;
+    a|A) copy "$ADD"; msg='copied ocproxy add command' ;;
     p|P) copy "$FISH"; msg='copied fish command' ;;
     q|Q|$'\003') break ;;
   esac
