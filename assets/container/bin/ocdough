@@ -1267,7 +1267,7 @@ def copy_screen(title, text):
         while (k := os.read(fd, 1).lower()) not in (b"q", b"\x11", b"\x1b", b""):
             if k == b"c":
                 osc52(text)
-                print("\r\x1b[K  copied. empty paste? select the line with the mouse.", end="", flush=True)
+                print("\r\x1b[K  copied", end="", flush=True)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         print()
@@ -1294,9 +1294,7 @@ def status():
         print(f"  {b['name']:<5} {st:<13} {b['url']}")
 
 
-HELP = """ocdough: use OpenCode free tokens from other machines inside T3 Code.
-
-Two kinds of machine:
+HELP = """Two kinds of machine:
   main machine    where you work. Runs T3 Code and the proxy.
   other machine   gives the free tokens. Runs OpenCode.
 
@@ -1321,9 +1319,6 @@ Check and fix:
   ocdough clear              clear cooldowns
   ocdough rm NAME            remove a machine
   ocdough stop proxy|backend
-
-Update (on every machine, then restart a running proxy: ocdough stop proxy && ocdough start proxy):
-  curl -fsSL https://raw.githubusercontent.com/doughduh/dough/main/assets/container/bin/ocdough -o ~/.local/bin/ocdough && chmod +x ~/.local/bin/ocdough
 """
 
 
