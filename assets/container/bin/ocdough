@@ -5,7 +5,7 @@
   ocdough add URL PASSWORD [name]  add a backend to the proxy without opening the TUI
 """
 import base64, curses, http.client, http.server, json, locale, os, re, secrets, shutil, signal
-import subprocess, sys, textwrap, threading, time, urllib.error, urllib.parse, urllib.request
+import subprocess, sys, termios, textwrap, threading, time, urllib.error, urllib.parse, urllib.request
 
 HOME = os.path.expanduser("~")
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"), "ocdough")
@@ -675,6 +675,9 @@ class App:
         curses.init_pair(HI, 0, c(1))              # highlighted popup item: dark on coral
         scr.keypad(True)
         scr.timeout(250)
+        a = termios.tcgetattr(0)
+        a[0] &= ~termios.IXON  # else the tty swallows ctrl+q as flow control
+        termios.tcsetattr(0, termios.TCSANOW, a)
 
     # ---- background polling
     def poll(s):
@@ -1007,7 +1010,7 @@ class App:
 
     # ---- keys
     def key(s, ch):
-        if ch in ("q", "Q"):
+        if ch in ("q", "Q", "\x11"):
             s.running = False
         elif ch == "l" or (ch == "\x1b" and s.view == "log"):
             s.view = "main" if s.view == "log" else "log"
