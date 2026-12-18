@@ -9,6 +9,10 @@ on:
         description: "Verbose logging (set -x) + extra diagnostics"
         type: boolean
         default: false
+      quick:
+        description: "Skip the fixed dough_url address, use a quick tunnel"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +25,7 @@ jobs:
     env:
       REPO_DIR: /home/runner/${{ github.event.repository.name }}
       DEBUG: ${{ inputs.debug }}
+      QUICK: ${{ inputs.quick }}
       WEB_PORT: "7681"
       VENV: /home/runner/venv
 
@@ -138,7 +143,7 @@ jobs:
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x "$HOME/cloudflared"
 
-          if [[ -n "${TUNNEL_TOKEN:-}" && -n "${DOUGH_URL:-}" ]] \
+          if [[ "$QUICK" != true && -n "${TUNNEL_TOKEN:-}" && -n "${DOUGH_URL:-}" ]] \
              && ! curl -fsS --max-time 10 -o /dev/null "${DOUGH_URL%/}/health" 2>/dev/null; then
             setsid nohup "$HOME/cloudflared" tunnel --no-autoupdate run \
               > "$HOME/cloudflared.log" 2>&1 < /dev/null &

@@ -3,6 +3,7 @@
 
   ocdough                          show status
   ocdough start|stop backend|proxy
+  ocdough start backend tunnel     backend for another machine, opens a trycloudflare URL
   ocdough share                    show the line (c copies) that adds this backend to a proxy
   ocdough add URL PASSWORD [name]  add a backend to the proxy
   ocdough rm NAME                  remove a backend
@@ -32,7 +33,7 @@ BAD_STATUS = {401, 402, 429, 502, 503, 504} | set(range(520, 531))
 QUOTA = re.compile(r"rate.?limit|quota|insufficient[_ ](?:credit|balance|funds)|usage limit|out of credits|"
                    r"credit balance|too many requests|payment required|billing|"
                    r"\"status(?:code)?\"\s*:\s*(?:429|402)\b", re.I)
-DEFAULTS = {"proxy_port": 4100, "server_port": 4096, "cooldown": 600, "scan_streams": True, "backends": []}
+DEFAULTS = {"proxy_port": 4100, "server_port": 4096, "cooldown": 600, "scan_streams": True, "backend": "off", "backends": []}
 
 
 # ---------------------------------------------------------------- basics
@@ -254,7 +255,21 @@ def opencode_bin():
     return shutil.which("opencode") or HOME + "/.opencode/bin/opencode"
 
 
-def start_server(say):
+def set_local(on):
+    c = load_cfg()
+    c["backends"] = [b for b in c["backends"] if b["name"] != "local"]
+    if on:
+        c["backends"].insert(0, {"name": "local", "url": f"http://127.0.0.1:{c['server_port']}", "pw": c["server_password"]})
+    save_cfg(c)
+
+
+def set_mode(mode):
+    c = load_cfg()
+    c["backend"] = mode
+    save_cfg(c)
+
+
+def start_server(say, tunnel=False):
     c = load_cfg()
     port = c["server_port"]
     url = f"http://127.0.0.1:{port}/api/info"
@@ -275,10 +290,17 @@ def start_server(say):
         if not alive("server", "opencode"):
             log("server failed: " + tail_of("server"))
             raise RuntimeError("OpenCode exited right away (see Log tab)")
-    start_tunnel("server-tunnel", port, say)
+    set_mode("tunnel" if tunnel else "local")
+    set_local(not tunnel)
+    if tunnel:
+        start_tunnel("server-tunnel", port, say)
+    else:
+        stop("server-tunnel", "cloudflared")
 
 
 def stop_server():
+    set_mode("off")
+    set_local(False)
     stop("server-tunnel", "cloudflared")
     stop("server", "opencode")
 
@@ -602,6 +624,13 @@ def serve():
         sys.exit(1)
     signal.signal(signal.SIGTERM, lambda *a: threading.Thread(target=srv.shutdown).start())
     log(f"proxy: listening on 127.0.0.1:{cfg['proxy_port']}")
+    if cfg["backend"] != "off":
+        def boot():
+            try:
+                start_server(lambda t: None, cfg["backend"] == "tunnel")
+            except Exception as e:
+                log(f"backend autostart failed: {e}")
+        threading.Thread(target=boot, daemon=True).start()
     srv.serve_forever()
 
 
@@ -619,16 +648,24 @@ def t3_state(cfg, url):
     return "sync" if ok else "stale"
 
 
+def t3_here():
+    return os.path.exists(T3_SETTINGS) or os.path.isdir(os.path.dirname(T3_SETTINGS)) or bool(shutil.which("t3"))
+
+
 def t3_apply(url, pw):
-    with open(T3_SETTINGS) as f:
-        raw = f.read()
-    d = json.loads(raw)  # invalid JSON aborts here, nothing is written
+    raw = ""
+    if os.path.exists(T3_SETTINGS):
+        with open(T3_SETTINGS) as f:
+            raw = f.read()
+    d = json.loads(raw or "{}")  # invalid JSON aborts here, nothing is written
     i = d.setdefault("providerInstances", {}).setdefault("dough", {})
     i.update(driver="opencode", displayName="Dough", enabled=True, serverUrl=url, serverPassword=pw)
     i.setdefault("config", {}).update(serverUrl=url, serverPassword=pw)
-    with open(T3_SETTINGS + ".bak", "w") as f:
-        f.write(raw)
-    with open(T3_SETTINGS, "w") as f:
+    os.makedirs(os.path.dirname(T3_SETTINGS), exist_ok=True)
+    if raw:
+        with open(T3_SETTINGS + ".bak", "w") as f:
+            f.write(raw)
+    with open(os.open(T3_SETTINGS, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(d, f, indent=2)
 
 
@@ -1086,7 +1123,7 @@ class App:
             if n["server_alive"] or n["server_tunnel"]:
                 s.stop_ask("server")
             else:
-                s.task("starting backend", start_server)
+                s.task("starting backend", lambda say: start_server(say, True))
         elif n["proxy_alive"] or n["proxy_tunnel"]:
             s.stop_ask("proxy")
         else:
@@ -1104,11 +1141,11 @@ class App:
         n = s.snap
         if who == "server":
             if not (n["server_alive"] or n["server_tunnel"]):
-                return s.task("starting backend", start_server)
+                return s.task("starting backend", lambda say: start_server(say, True))
             s.menu("Backend", [
                 ("Copy the line that adds it to a proxy", s.share),
                 ("Copy URL and password", s.copy_backend),
-                ("Get a new URL", lambda: s.task("new backend tunnel", lambda say: (stop("server-tunnel", "cloudflared"), start_server(say)))),
+                ("Get a new URL", lambda: s.task("new backend tunnel", lambda say: (stop("server-tunnel", "cloudflared"), start_server(say, True)))),
                 ("Stop", lambda: s.stop_ask("server"))])
         else:
             if not (n["proxy_alive"] or n["proxy_tunnel"]):
@@ -1213,7 +1250,7 @@ class App:
     def t3_setup(s, say):
         start_proxy(say)
         c, url = load_cfg(), tunnel_url("proxy-tunnel")
-        if os.path.exists(T3_SETTINGS):
+        if t3_here():
             try:
                 t3_apply(url, c["proxy_password"])
             except Exception as e:
@@ -1276,7 +1313,8 @@ def copy_screen(title, text):
 def status():
     c = load_cfg()
     px = ctl("status")
-    su = alive("server", "opencode") and alive("server-tunnel", "cloudflared") and tunnel_url("server-tunnel")
+    su = alive("server", "opencode") and (
+        (alive("server-tunnel", "cloudflared") and tunnel_url("server-tunnel")) or f"local 127.0.0.1:{c['server_port']}")
     pu = px is not None and alive("proxy-tunnel", "cloudflared") and tunnel_url("proxy-tunnel")
     print(f"backend  {su or 'off'}")
     print(f"proxy    {pu or ('no tunnel' if px else 'off')}")
@@ -1298,8 +1336,11 @@ HELP = """Two kinds of machine:
   main machine    where you work. Runs T3 Code and the proxy.
   other machine   gives the free tokens. Runs OpenCode.
 
+Backend on the main machine too:
+  ocdough start backend      no tunnel, the proxy uses it directly, restarts with it
+
 On the other machine:
-  ocdough start backend
+  ocdough start backend tunnel
   ocdough share              shows one line, press c to copy it
 
 On the main machine:
@@ -1310,7 +1351,7 @@ On the main machine:
 
 More other machines: do the first step on each one, paste each line on main.
 When one runs out of tokens the proxy switches to the next by itself.
-A backend that restarts gets a new address: run share again, paste on main.
+A tunnel backend that restarts gets a new address: run share again, paste on main.
 
 Check and fix:
   ocdough                    status
@@ -1329,13 +1370,13 @@ def cli(a):
     if cmd in ("help", "-h", "--help"):
         return print(HELP)
     if cmd in ("start", "stop") and who in ("backend", "proxy"):
-        f = {("start", "backend"): start_server, ("start", "proxy"): start_proxy}.get((cmd, who))
+        f = {("start", "backend"): lambda say: start_server(say, "tunnel" in a[2:]), ("start", "proxy"): start_proxy}.get((cmd, who))
         f(say) if f else (stop_server() if who == "backend" else stop_proxy())
         return status()
     if cmd == "share":
         u = tunnel_url("server-tunnel")
         if not (u and alive("server-tunnel", "cloudflared")):
-            sys.exit("backend is off. run: ocdough start backend")
+            sys.exit("no backend tunnel. run: ocdough start backend tunnel")
         return copy_screen("Paste this on the main machine", f"ocdough add {u} {c['server_password']}")
     if cmd == "url":
         u = tunnel_url("proxy-tunnel")
@@ -1353,8 +1394,8 @@ def cli(a):
     if cmd == "t3":
         start_proxy(say)
         u = tunnel_url("proxy-tunnel")
-        if not os.path.exists(T3_SETTINGS):
-            return print("T3 Code settings not found here. Run where T3 Code is installed:\n" + t3_command(u, c["proxy_password"]))
+        if not t3_here():
+            return print("T3 Code not found here. Run where T3 Code is installed:\n" + t3_command(u, c["proxy_password"]))
         t3_apply(u, c["proxy_password"])
         log("T3 provider 'dough' updated")
         return print("T3 provider 'dough' updated. Restart T3 Code if it is open.")

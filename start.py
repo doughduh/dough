@@ -4,6 +4,8 @@
   ./start.py          start a runner, wait until its container is built, then print
                         the link to its web terminal. If a runner is already up you
                         get a menu: reuse it, or start another one
+  ./start.py --quick  same, but with a quick tunnel link instead of the fixed dough_url address
+  ./start.py --reset  stop every runner (container and ~/dev are wiped), then start a fresh one
   ./start.py --open   same, and open the link in your browser
   ./start.py stop     stop a runner (a menu when more than one is up)
   ./start.py -a NAME  use that gh account (asked from a menu when several are logged in;
@@ -308,9 +310,9 @@ def stop():
     return ok == len(targets)
 
 
-def dispatch():
+def dispatch(quick):
     before = latest()
-    r = gh("workflow", "run", WORKFLOW, "-R", REPO)
+    r = gh("workflow", "run", WORKFLOW, "-R", REPO, *(["-f", "quick=true"] if quick else []))
     if r.returncode:
         die(r.stderr.strip() or "couldn't start the workflow")
     start = time.monotonic()
@@ -323,19 +325,29 @@ def dispatch():
         time.sleep(2)
 
 
-def choose_run():
+def purge():
+    for r in active():
+        cancel(r["id"])
+    for _ in range(30):
+        if not active():
+            return
+        time.sleep(2)
+    die("old runner is still shutting down, try again in a minute")
+
+
+def choose_run(quick):
     """(run id, whether we joined one that was already up)"""
     found = active()
     n = len(found)
     if not n:
-        return dispatch(), False
+        return dispatch(quick), False
     items = [f"reuse  {describe(r)}" for r in found] + ["new    start another runner"]
     c = pick("A runner is already up." if n == 1 else f"{n} runners are already up.", items)
     if c is None:
         return found[0]["id"], True
     if c < 0:
         sys.exit(130)
-    return (dispatch(), False) if c == n else (found[c]["id"], True)
+    return (dispatch(quick), False) if c == n else (found[c]["id"], True)
 
 
 def phase_of(step):
@@ -525,7 +537,7 @@ def main():
         account = args[i + 1]
         del args[i:i + 2]
     for a in args:
-        if a not in ("stop", "-o", "--open"):
+        if a not in ("stop", "-o", "--open", "-q", "--quick", "--reset"):
             die(f"unknown argument: {a} (try --help)")
     if not shutil.which("gh"):
         die("'gh' not found. Install: https://cli.github.com")
@@ -540,7 +552,12 @@ def main():
     cursor(False)
     out("\n" * TOP)
     say(f"{BOLD}dough{RST} {DIM}{REPO}{RST}")
-    rid, joined = choose_run()
+    quick = "-q" in args or "--quick" in args
+    if "--reset" in args:
+        purge()
+        rid, joined = dispatch(quick), False
+    else:
+        rid, joined = choose_run(quick)
     try:
         url, took = wait_for_link(rid, joined)
     except KeyboardInterrupt:

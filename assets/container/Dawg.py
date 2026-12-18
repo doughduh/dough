@@ -3,7 +3,7 @@
 
   Dawg.py             start (or resume) the container and attach
   Dawg.py --reset     delete the container (files outside ~/dev are lost), then start fresh
-  Dawg.py --rebuild   delete the container AND the image, then rebuild everything
+  Dawg.py --rebuild   delete the container AND the image, then rebuild everything (--purge)
   Dawg.py --prebuild  build the image and start the container, but don't attach
 """
 import fcntl, os, subprocess, sys, tempfile
@@ -241,6 +241,7 @@ def attach():
 
 def main():
     option = sys.argv[1] if len(sys.argv) > 1 else ""
+    option = "--rebuild" if option == "--purge" else option
     if option in ("-h", "--help"):
         return print(__doc__)
     if option not in ("", "--reset", "--rebuild", "--prebuild"):

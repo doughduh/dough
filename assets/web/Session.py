@@ -38,7 +38,7 @@ signal.signal(signal.SIGINT, lambda *_: None)
 subprocess.run([sys.executable, DAWG])
 
 print(f"\n{DIM}left the container. you are on the runner now.{RST}")
-print(f"{DIM}{BOLD}dough{RST}{DIM} goes back in, {BOLD}exit{RST}{DIM} stops the workflow.{RST}\n", flush=True)
+print(f"{DIM}{BOLD}dough{RST}{DIM} goes back in, {BOLD}dough --reset{RST}{DIM} makes a fresh container, {BOLD}dough --purge{RST}{DIM} rebuilds the image too, {BOLD}exit{RST}{DIM} stops the workflow.{RST}\n", flush=True)
 
 with tempfile.NamedTemporaryFile("w") as rc:
     rc.write(RC)
