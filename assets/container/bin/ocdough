@@ -634,11 +634,15 @@ def t3_command(url, pw):
 # ---------------------------------------------------------------- TUI
 UNI = "UTF" in (locale.getpreferredencoding() or "").upper() and not os.environ.get("OCDOUGH_ASCII")
 DOT, RING, HALF, ARROW, CHECK = ("●", "○", "◐", "▸", "✓") if UNI else ("*", "o", "~", ">", "+")
-GREEN, YELLOW, RED, CYAN = 1, 2, 3, 4
+BOX = ("╭", "╮", "╰", "╯", "─", "│") if UNI else ("+", "+", "+", "+", "-", "|")
+# the Dough web terminal's palette as ANSI colours: 1 coral, 2 green, 3 amber, 6 teal, 8 grey, 9 light coral, 0 panel
+PAL = {"fg": -1, "acc": 1, "ok": 2, "warn": 3, "info": 6, "dim": 8, "bad": 9}
+NAMES = list(PAL)
+HI = 41
 
 
 def short(u):
-    return re.sub(r"^https?://", "", u)
+    return re.sub(r"\.trycloudflare\.com$", "", re.sub(r"^https?://", "", u.rstrip("/")))
 
 
 class App:
@@ -655,12 +659,20 @@ class App:
         curses.start_color()
         try:
             curses.use_default_colors()
-            bg = -1
+            dflt = -1
         except curses.error:
-            bg = curses.COLOR_BLACK
-        for i, c in ((GREEN, curses.COLOR_GREEN), (YELLOW, curses.COLOR_YELLOW),
-                     (RED, curses.COLOR_RED), (CYAN, curses.COLOR_CYAN)):
-            curses.init_pair(i, c, bg)
+            dflt = curses.COLOR_BLACK
+
+        def c(x):
+            return x if x < curses.COLORS else x % 8
+
+        for i, name in enumerate(NAMES):
+            fg = PAL[name]
+            if fg == -1 and dflt != -1:
+                fg = curses.COLOR_WHITE
+            curses.init_pair(1 + i, c(fg), dflt)   # on the normal background
+            curses.init_pair(11 + i, c(fg), 0)     # on the panel colour (selected row, popups)
+        curses.init_pair(HI, 0, c(1))              # highlighted popup item: dark on coral
         scr.keypad(True)
         scr.timeout(250)
 
@@ -730,6 +742,9 @@ class App:
         threading.Thread(target=run, daemon=True).start()
 
     # ---- drawing helpers
+    def A(s, name, sel=False, bold=False):
+        return curses.color_pair((11 if sel else 1) + NAMES.index(name)) | (curses.A_BOLD if bold else 0)
+
     def put(s, y, x, text, attr=0):
         h, w = s.scr.getmaxyx()
         if 0 <= y < h and 0 <= x < w:
@@ -738,10 +753,9 @@ class App:
             except curses.error:
                 pass
 
-    def row(s, y, parts, x=2):
-        for text, attr in parts:
-            s.put(y, x, text, attr)
-            x += len(text)
+    def cput(s, y, text, name="fg", bold=False):
+        w = s.scr.getmaxyx()[1]
+        s.put(y, max((w - len(text)) // 2, 0), text, s.A(name, False, bold))
 
     def dump(s):
         path = os.environ.get("OCDOUGH_DUMP")
@@ -750,59 +764,96 @@ class App:
             with open(path, "w") as f:
                 f.write("\n".join(s.scr.instr(y, 0, w).decode(errors="replace").rstrip() for y in range(h)))
 
-    def box(s, title, lines, hint):
+    # ---- popups
+    def box(s, title, body, hint, items=(), sel=0):
         h, w = s.scr.getmaxyx()
-        inner = max(w - 6, 10)
-        body = []
-        for ln in lines:
-            body += [ln] if len(ln) <= inner else textwrap.wrap(ln, inner, break_long_words=True, break_on_hyphens=False)
-        bh = min(len(body) + 4, h)
-        bw = min(max([len(title) + 4, len(hint) + 4] + [len(x) + 4 for x in body]), w)
+        inner = max(min(w - 10, 72), 20)
+        lines = []
+        for ln in body:
+            lines += textwrap.wrap(ln, inner, break_long_words=True, break_on_hyphens=False) or [""]
+        its = list(items)
+        total = len(lines) + (1 if lines and its else 0) + len(its)
+        bw = min(max([len(title) + 6, len(hint) + 6] + [len(x) + 6 for x in lines] + [len(x) + 8 for x in its]), w)
+        bh = min(total + 5, h)
         y0, x0 = max((h - bh) // 2, 0), max((w - bw) // 2, 0)
+
+        def P(n, b=False):
+            return s.A(n, True, b)
+
         for y in range(y0, y0 + bh):
-            s.put(y, x0, " " * bw, curses.A_REVERSE)
-        s.put(y0, x0 + 2, f" {title} ", curses.A_REVERSE | curses.A_BOLD)
-        for i, ln in enumerate(body[:bh - 4]):
-            s.put(y0 + 2 + i, x0 + 2, ln, curses.A_REVERSE)
-        s.put(y0 + bh - 1, x0 + 2, hint, curses.A_REVERSE | curses.A_DIM)
+            s.put(y, x0, " " * bw, P("fg"))
+        s.put(y0, x0, BOX[0] + BOX[4] * (bw - 2) + BOX[1], P("acc"))
+        s.put(y0, x0 + 2, f" {title} ", P("acc", True))
+        for y in range(y0 + 1, y0 + bh - 1):
+            s.put(y, x0, BOX[5], P("acc"))
+            s.put(y, x0 + bw - 1, BOX[5], P("acc"))
+        s.put(y0 + bh - 1, x0, BOX[2] + BOX[4] * (bw - 2) + BOX[3], P("acc"))
+        y = y0 + 2
+        for ln in lines[:max(bh - 5, 0)]:
+            s.put(y, x0 + 3, ln, P("fg"))
+            y += 1
+        if lines and its:
+            y += 1
+        for i, label in enumerate(its):
+            if i == sel:
+                s.put(y, x0 + 2, " " * (bw - 4), curses.color_pair(HI) | curses.A_BOLD)
+                s.put(y, x0 + 3, label, curses.color_pair(HI) | curses.A_BOLD)
+            else:
+                s.put(y, x0 + 3, label, P("fg"))
+            y += 1
+        s.put(y0 + bh - 2, x0 + 3, hint, P("dim"))
         s.dump()
         s.scr.refresh()
 
-    def wait_key(s):
-        s.scr.timeout(-1)
-        try:
-            return s.scr.get_wch()
-        finally:
-            s.scr.timeout(250)
+    def modal(s, title, body, hint="press any key"):
+        while True:
+            s.draw()
+            s.box(title, body, hint)
+            try:
+                s.scr.get_wch()
+                return
+            except curses.error:
+                continue
 
-    def modal(s, title, lines, hint="any key"):
-        s.draw()
-        s.box(title, lines, hint)
-        s.wait_key()
-
-    def confirm(s, text):
-        s.draw()
-        s.box("Confirm", [text], "y yes   any other key no")
-        return s.wait_key() in ("y", "Y")
-
-    def ask(s, title, lines, hint="Enter ok   Esc cancel"):
-        buf = ""
-        s.scr.timeout(-1)
-        try:
-            while True:
-                s.draw()
-                s.box(title, lines + ["", "> " + buf + "_"], hint)
+    def menu(s, title, items, body=()):
+        i = 0
+        while True:
+            s.draw()
+            s.box(title, list(body), "enter select    esc back", [x[0] for x in items], i)
+            try:
                 ch = s.scr.get_wch()
-                if ch == "\x1b":
-                    return None
-                if ch in ("\n", "\r") or ch == curses.KEY_ENTER:
-                    return buf
-                if ch in (curses.KEY_BACKSPACE, "\x7f", "\b"):
-                    buf = buf[:-1]
-                elif isinstance(ch, str) and ch.isprintable():
-                    buf += ch
-        finally:
-            s.scr.timeout(250)
+            except curses.error:
+                continue
+            if ch in (curses.KEY_UP, "k"):
+                i = (i - 1) % len(items)
+            elif ch in (curses.KEY_DOWN, "j"):
+                i = (i + 1) % len(items)
+            elif ch in ("\n", "\r", curses.KEY_ENTER):
+                break
+            elif ch in ("\x1b", "q"):
+                return
+        items[i][1]()
+
+    def confirm(s, text, yes, fn, body=()):
+        s.menu(text, [(yes, fn), ("Cancel", lambda: None)], body)
+
+    def ask(s, title, lines):
+        buf = ""
+        while True:
+            s.draw()
+            s.box(title, lines + ["", "> " + buf + "_"], "enter ok    esc cancel")
+            try:
+                ch = s.scr.get_wch()
+            except curses.error:
+                continue
+            if ch == "\x1b":
+                return None
+            if ch in ("\n", "\r") or ch == curses.KEY_ENTER:
+                return buf
+            if ch in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                buf = buf[:-1]
+            elif isinstance(ch, str) and ch.isprintable():
+                buf += ch
 
     def copy(s, text, title):
         seq = "\x1b]52;c;" + b64(text) + "\x07"
@@ -812,111 +863,140 @@ class App:
             os.write(1, seq.encode())
         except OSError:
             pass
-        s.modal("Copied: " + title, [text], "any key   (select the text if it did not copy)")
+        s.modal("Copied", [title, "", text], "press any key   (select the text yourself if it did not copy)")
 
-    # ---- screens
-    def hints(s):
-        n = s.snap or {}
-        h = ["b backend", "p proxy", "a add"]
-        bs = n["cfg"]["backends"] if n else []
-        if bs:
-            h += ["d remove", "n next"]
-        if len(bs) > 1:
-            h.append("[ ] move")
-        if n and n["server_tunnel"] and n["server_url"]:
-            h.append("s share")
-        if n and n["proxy_tunnel"] and n["proxy_url"]:
-            h += ["c copy", "t T3"]
-        return "   ".join(h + ["l log", "q quit"])
+    # ---- the screen
+    def build(s):
+        """The main screen as rows; rows with a kind can be selected."""
+        n = s.snap
+        if not n:
+            return []
+        cfg, out = n["cfg"], []
+
+        def svc(label, who, alive_, ok, tunnel, url):
+            if alive_ and ok and tunnel and url:
+                st = [(DOT + " ", "ok", True), (short(url), "info", False)]
+            elif not (alive_ or tunnel):
+                st = [(RING + " off", "dim", False)]
+            elif s.busy:
+                st = [(HALF + " starting", "warn", False)]
+            elif alive_ and not ok:
+                st = [("not answering", "warn", False)]
+            elif alive_:
+                st = [("tunnel down", "bad", False)]
+            else:
+                st = [("not running", "bad", False)]
+            out.append(dict(kind="svc", who=who, up=bool(alive_ or tunnel), parts=[(f"{label:<9}", "fg", True)] + st))
+
+        svc("Backend", "server", n["server_alive"], n["server_ok"], n["server_tunnel"], n["server_url"])
+        svc("Proxy", "proxy", n["proxy_alive"], n["proxy_alive"], n["proxy_tunnel"], n["proxy_url"])
+        if n["proxy_tunnel"] and n["proxy_url"]:
+            txt, col = {"sync": (CHECK + " synced", "ok"), "stale": ("! needs update", "warn"),
+                        "noprovider": ("! not set up", "warn"), "broken": ("settings.json is invalid", "bad"),
+                        "absent": ("not on this machine", "dim")}[n["t3"]]
+            out.append(dict(kind="t3", parts=[(f"{'T3 Code':<9}", "fg", True), (txt, col, False)]))
+        out.append(dict(kind=None, parts=[]))
+        out.append(dict(kind=None, parts=[("Backends the proxy uses", "dim", False)]))
+        bs = cfg["backends"]
+        px = n["proxy"] or {}
+        states = {b["name"]: b for b in px.get("backends", [])}
+        info = []
+        for b in bs:
+            st = states.get(b["name"])
+            if st is None:
+                state, col = "", "fg"
+            elif st["state"] == "cooling":
+                m, sec = divmod(st["seconds_left"], 60)
+                state, col = f"{HALF} cooling {m}:{sec:02d}", "warn"
+            elif px.get("current") == b["name"]:
+                state, col = f"{DOT} active", "ok"
+            else:
+                state, col = f"{RING} ready", "ok"
+            pr = n["probes"].get(b["url"])
+            prob = "" if pr is None or pr[0] == 200 else ("bad password" if pr[0] == 401 else
+                                                          "unreachable" if pr[0] is None else f"HTTP {pr[0]}")
+            info.append((state, col, prob))
+        pw = 14 if any(i[2] for i in info) else 0
+        for i, b in enumerate(bs):
+            state, col, prob = info[i]
+            out.append(dict(kind="be", idx=i, parts=[(f"{b['name']:<5}", "fg", True), (f"{state:<15}", col, False),
+                                                     (f"{prob:<{pw}}", "bad", False), (short(b["url"]), "dim", False)]))
+        if not bs:
+            out.append(dict(kind=None, parts=[("none yet", "dim", False)]))
+        out.append(dict(kind="add", parts=[("+ Add a backend", "acc", False)]))
+        return out
+
+    def hint(s, r):
+        what = None
+        if r:
+            what = {"svc": "options" if r.get("up") else "start", "t3": "set up", "be": "options", "add": "add"}[r["kind"]]
+        return (f"enter {what}    " if what else "") + ("↑↓" if UNI else "up/down") + " move    l log    q quit"
 
     def draw(s):
         scr = s.scr
         scr.erase()
         h, w = scr.getmaxyx()
-        if h < 10 or w < 50:
-            s.put(0, 0, "terminal too small (50x10)")
-            s.dump()
-            scr.refresh()
-            return
-        s.put(0, 2, "ocdough", curses.A_BOLD)
-        if s.view == "log":
-            s.draw_log(2, h - 4, w)
-            hint = "up/down scroll   g/G top/bottom   l back   q quit"
+        if h < 12 or w < 50:
+            s.put(0, 0, "terminal too small (need 50x12)")
+        elif s.view == "log":
+            s.draw_log(h, w)
         else:
-            s.draw_main(2, h - 4, w)
-            hint = s.hints()
-        if s.busy:
-            s.put(h - 2, 2, s.busy, curses.color_pair(YELLOW) | curses.A_BOLD)
-        elif s.msg[0] and time.time() - s.msg[1] < 8:
-            s.put(h - 2, 2, s.msg[0], curses.color_pair(RED if s.msg[2] else GREEN))
-        s.put(h - 1, 2, hint, curses.A_DIM)
+            s.draw_main(h, w)
         s.dump()
         scr.refresh()
 
-    def svc(s, y, label, up, ok, tunnel, url):
-        G, Y, R = curses.color_pair(GREEN) | curses.A_BOLD, curses.color_pair(YELLOW), curses.color_pair(RED)
-        if up and ok and tunnel and url:
-            st = [(DOT + " ", G), (short(url), curses.color_pair(CYAN))]
-        elif up and not s.busy and not tunnel:
-            st = [("tunnel down - restart with " + label[0].lower(), R)]
-        elif up:
-            st = [(HALF + " starting", Y)]
-        else:
-            st = [(RING + " off", curses.A_DIM)]
-        s.row(y, [(f"{label:<10}", curses.A_BOLD)] + st)
+    def draw_row(s, y, x0, W, parts, sel):
+        if sel:
+            s.put(y, x0, " " * W, s.A("fg", True))
+        s.put(y, x0 + 1, ARROW if sel else " ", s.A("acc", sel, True))
+        x = x0 + 3
+        for t, nm, b in parts:
+            s.put(y, x, t, s.A(nm, sel, b))
+            x += len(t)
 
-    def draw_main(s, y, h, w):
-        n = s.snap
-        if not n:
-            return s.put(y, 2, "loading...", curses.A_DIM)
-        cfg, B, D = n["cfg"], curses.A_BOLD, curses.A_DIM
-        s.svc(y, "Backend", n["server_alive"], n["server_ok"], n["server_tunnel"], n["server_url"])
-        s.svc(y + 1, "Proxy", n["proxy_alive"], n["proxy_alive"], n["proxy_tunnel"], n["proxy_url"])
-        t3 = {"sync": (CHECK + " synced", curses.color_pair(GREEN)),
-              "stale": ("! press t to update", curses.color_pair(YELLOW)),
-              "noprovider": ("! press t to set up", curses.color_pair(YELLOW)),
-              "broken": ("settings.json is not valid JSON", curses.color_pair(RED))}.get(n["t3"])
-        if t3 and n["proxy_tunnel"] and n["proxy_url"]:
-            s.row(y + 2, [(f"{'T3 Code':<10}", B), t3])
-        bs = cfg["backends"]
-        s.sel = min(s.sel, max(len(bs) - 1, 0))
-        if not bs:
-            return s.put(y + 4, 2, "No backends. Press a to add one.", D)
-        s.put(y + 4, 2, "Backends", D)
-        px = n["proxy"] or {}
-        states = {b["name"]: b for b in px.get("backends", [])}
-        for i, b in enumerate(bs):
-            yy = y + 5 + i
-            if yy >= y + h:
-                break
-            st = states.get(b["name"])
-            if st is None:
-                state, col = "", 0
-            elif st["state"] == "cooling":
-                m, sec = divmod(st["seconds_left"], 60)
-                state, col = f"{HALF} cooling {m}:{sec:02d}", curses.color_pair(YELLOW)
-            elif px.get("current") == b["name"]:
-                state, col = f"{DOT} active", curses.color_pair(GREEN) | B
+    def draw_main(s, h, w):
+        rows = s.build()
+        if not rows:
+            return s.cput(h // 2, "loading...", "dim")
+        sel_rows = [r for r in rows if r["kind"]]
+        s.sel = max(0, min(s.sel, len(sel_rows) - 1))
+        body = max(sum(len(t) for t, _, _ in r["parts"]) for r in rows) + 3
+        W = min(max(body + 2, 46), w - 2)
+        x0 = (w - W) // 2
+        y0 = max((h - (len(rows) + 5)) // 2, 0)
+        s.cput(y0, "ocdough", "acc", True)
+        y, si = y0 + 2, 0
+        for r in rows:
+            if r["kind"]:
+                s.draw_row(y, x0, W, r["parts"], si == s.sel)
+                si += 1
             else:
-                state, col = f"{RING} ready", curses.color_pair(GREEN)
-            pr = n["probes"].get(b["url"])
-            prob = "" if pr is None or pr[0] == 200 else ("bad password" if pr[0] == 401 else
-                                                          "unreachable" if pr[0] is None else f"HTTP {pr[0]}")
-            sel = i == s.sel
-            s.row(yy, [(ARROW + " " if sel else "  ", B), (f"{b['name']:<6}", B if sel else 0),
-                       (f"{state:<15}", col), (f"{prob:<14}", curses.color_pair(RED)), (short(b["url"]), D)])
+                x = x0 + 3
+                for t, nm, b in r["parts"]:
+                    s.put(y, x, t, s.A(nm, False, b))
+                    x += len(t)
+            y += 1
+        if s.busy:
+            s.cput(y + 1, s.busy, "warn", True)
+        elif s.msg[0] and time.time() - s.msg[1] < 8:
+            s.cput(y + 1, s.msg[0], "bad" if s.msg[2] else "ok")
+        s.cput(y + 2, s.hint(sel_rows[s.sel] if sel_rows else None), "dim")
 
-    def draw_log(s, y, h, w):
+    def draw_log(s, h, w):
+        s.cput(0, "log", "acc", True)
         try:
             lines = open(CACHE + "/ocdough.log", errors="ignore").read().splitlines()
         except OSError:
             lines = []
+        rows = h - 4
         if not lines:
-            return s.put(y, 2, "nothing logged yet", curses.A_DIM)
-        s.logoff = max(0, min(s.logoff, len(lines) - h))
-        end = len(lines) - s.logoff
-        for i, ln in enumerate(lines[max(end - h, 0):end]):
-            s.put(y + i, 2, ln, curses.color_pair(RED) if "fail" in ln or "error" in ln else 0)
+            s.cput(h // 2, "nothing logged yet", "dim")
+        else:
+            s.logoff = max(0, min(s.logoff, len(lines) - rows))
+            end = len(lines) - s.logoff
+            for i, ln in enumerate(lines[max(end - rows, 0):end]):
+                s.put(2 + i, 2, ln, s.A("bad" if "fail" in ln or "error" in ln else "fg"))
+        s.cput(h - 1, ("↑↓" if UNI else "up/down") + " scroll    l back    q quit", "dim")
 
     # ---- keys
     def key(s, ch):
@@ -941,75 +1021,174 @@ class App:
             s.logoff = 0
 
     def key_main(s, ch):
-        n = s.snap
-        if not n:
+        if not s.snap:
             return
-        cfg, bs = n["cfg"], n["cfg"]["backends"]
+        rows = [r for r in s.build() if r["kind"]]
+        cur = rows[min(s.sel, len(rows) - 1)] if rows else None
         if ch in (curses.KEY_UP, "k"):
             s.sel = max(s.sel - 1, 0)
         elif ch in (curses.KEY_DOWN, "j"):
-            s.sel = min(s.sel + 1, max(len(bs) - 1, 0))
-        elif ch == "b":
-            if n["server_alive"] or n["server_tunnel"]:
-                if s.confirm("Stop the backend?"):
-                    s.task("stopping backend", lambda say: stop_server())
-            else:
-                s.task("starting backend", start_server)
-        elif ch == "p":
-            if n["proxy_alive"] or n["proxy_tunnel"]:
-                if s.confirm("Stop the proxy? T3 Code disconnects."):
-                    s.task("stopping proxy", lambda say: stop_proxy())
-            else:
-                s.task("starting proxy", start_proxy)
+            s.sel = min(s.sel + 1, max(len(rows) - 1, 0))
+        elif ch in ("\n", "\r", curses.KEY_ENTER):
+            if cur:
+                s.activate(cur)
         elif ch == "a":
             s.add_flow()
-        elif ch == "d" and bs:
-            b = bs[s.sel]
-            if s.confirm(f"Remove {b['name']}?"):
-                c = load_cfg()
-                c["backends"] = [x for x in c["backends"] if x["name"] != b["name"]]
-                save_cfg(c)
-                s.say(f"removed {b['name']}")
-        elif ch == "n":
-            r = ctl("next", "POST")
-            s.say("switched backend" if r else "proxy is off", 0 if r else 1)
-        elif ch == "x":
-            r = ctl("clear", "POST")
-            s.say("cooldowns cleared" if r else "proxy is off", 0 if r else 1)
-        elif ch == "t":
-            if n["proxy_url"] and n["proxy_tunnel"]:
-                s.task("T3 setup", s.t3_setup)
-            else:
-                s.say("start the proxy first (p)", 1)
-        elif ch == "c":
-            if n["proxy_url"] and n["proxy_tunnel"]:
-                s.copy(f"{n['proxy_url']}  {cfg['proxy_password']}", "proxy URL and password")
-            else:
-                s.say("start the proxy first (p)", 1)
+        elif ch == "b":
+            s.toggle("server")
+        elif ch == "p":
+            s.toggle("proxy")
         elif ch == "s":
-            if n["server_url"] and n["server_tunnel"]:
-                s.copy(f"ocdough add {n['server_url']} {cfg['server_password']}", "paste into a proxy's add (a)")
+            s.share()
+        elif ch == "c":
+            s.copy_proxy()
+        elif ch == "t":
+            s.t3_action()
+        elif ch == "n":
+            s.next_backend()
+        elif ch == "x":
+            s.clear_cooldowns()
+        elif ch in ("d", "[", "]") and cur and cur["kind"] == "be":
+            i = cur["idx"]
+            if ch == "d":
+                s.ask_remove(i)
             else:
-                s.say("start the backend first (b)", 1)
-        elif ch in ("[", "]") and len(bs) > 1:
-            j = s.sel - 1 if ch == "[" else s.sel + 1
-            if 0 <= j < len(bs):
-                c = load_cfg()
-                c["backends"][s.sel], c["backends"][j] = c["backends"][j], c["backends"][s.sel]
-                save_cfg(c)
-                s.sel = j
+                s.move(i, -1 if ch == "[" else 1)
+
+    # ---- actions
+    def activate(s, r):
+        if r["kind"] == "svc":
+            s.svc_action(r["who"])
+        elif r["kind"] == "t3":
+            s.t3_action()
+        elif r["kind"] == "be":
+            s.be_menu(r["idx"])
+        elif r["kind"] == "add":
+            s.add_flow()
+
+    def toggle(s, who):
+        n = s.snap
+        if who == "server":
+            if n["server_alive"] or n["server_tunnel"]:
+                s.stop_ask("server")
+            else:
+                s.task("starting backend", start_server)
+        elif n["proxy_alive"] or n["proxy_tunnel"]:
+            s.stop_ask("proxy")
+        else:
+            s.task("starting proxy", start_proxy)
+
+    def stop_ask(s, who):
+        if who == "server":
+            s.confirm("Stop the backend?", "Stop backend", lambda: s.task("stopping backend", lambda say: stop_server()),
+                      ["Proxies using it move on to their next backend."])
+        else:
+            s.confirm("Stop the proxy?", "Stop proxy", lambda: s.task("stopping proxy", lambda say: stop_proxy()),
+                      ["T3 Code disconnects until you start it again."])
+
+    def svc_action(s, who):
+        n = s.snap
+        if who == "server":
+            if not (n["server_alive"] or n["server_tunnel"]):
+                return s.task("starting backend", start_server)
+            s.menu("Backend", [
+                ("Copy the line that adds it to a proxy", s.share),
+                ("Copy URL and password", s.copy_backend),
+                ("Get a new URL", lambda: s.task("new backend tunnel", lambda say: (stop("server-tunnel", "cloudflared"), start_server(say)))),
+                ("Stop", lambda: s.stop_ask("server"))])
+        else:
+            if not (n["proxy_alive"] or n["proxy_tunnel"]):
+                return s.task("starting proxy", start_proxy)
+            s.menu("Proxy", [
+                ("Copy URL and password", s.copy_proxy),
+                ("Set up T3 Code", s.t3_action),
+                ("Switch to the next backend", s.next_backend),
+                ("Clear cooldowns", s.clear_cooldowns),
+                ("Get a new URL", lambda: s.task("new proxy tunnel", lambda say: (stop("proxy-tunnel", "cloudflared"), start_proxy(say)))),
+                ("Stop", lambda: s.stop_ask("proxy"))])
+
+    def share(s):
+        n = s.snap
+        if n["server_url"] and n["server_tunnel"]:
+            s.copy(f"ocdough add {n['server_url']} {n['cfg']['server_password']}",
+                   "Paste this into the proxy's ocdough, under Add a backend")
+        else:
+            s.say("start the backend first", 1)
+
+    def copy_backend(s):
+        n = s.snap
+        if n["server_url"] and n["server_tunnel"]:
+            s.copy(f"{n['server_url']}  {n['cfg']['server_password']}", "Backend URL and password")
+        else:
+            s.say("start the backend first", 1)
+
+    def copy_proxy(s):
+        n = s.snap
+        if n["proxy_url"] and n["proxy_tunnel"]:
+            s.copy(f"{n['proxy_url']}  {n['cfg']['proxy_password']}", "Proxy URL and password for T3 Code")
+        else:
+            s.say("start the proxy first", 1)
+
+    def t3_action(s):
+        n = s.snap
+        if n["proxy_url"] and n["proxy_tunnel"]:
+            s.task("T3 setup", s.t3_setup)
+        else:
+            s.say("start the proxy first", 1)
+
+    def next_backend(s):
+        r = ctl("next", "POST")
+        s.say("switched backend" if r else "proxy is off", 0 if r else 1)
+
+    def clear_cooldowns(s):
+        r = ctl("clear", "POST")
+        s.say("cooldowns cleared" if r else "proxy is off", 0 if r else 1)
+
+    def be_menu(s, i):
+        bs = load_cfg()["backends"]
+        if i >= len(bs):
+            return
+        b, items = bs[i], []
+        if i > 0:
+            items.append(("Move up", lambda: s.move(i, -1)))
+        if i < len(bs) - 1:
+            items.append(("Move down", lambda: s.move(i, 1)))
+        items.append(("Remove", lambda: s.ask_remove(i)))
+        s.menu(b["name"], items, [short(b["url"])])
+
+    def move(s, i, d):
+        c = load_cfg()
+        j = i + d
+        if 0 <= j < len(c["backends"]):
+            c["backends"][i], c["backends"][j] = c["backends"][j], c["backends"][i]
+            save_cfg(c)
+            s.sel += d
+
+    def ask_remove(s, i):
+        bs = load_cfg()["backends"]
+        if i >= len(bs):
+            return
+        name = bs[i]["name"]
+
+        def rm():
+            c = load_cfg()
+            c["backends"] = [x for x in c["backends"] if x["name"] != name]
+            save_cfg(c)
+            s.say(f"removed {name}")
+
+        s.confirm(f"Remove {name}?", "Remove", rm, [short(bs[i]["url"])])
 
     def add_flow(s):
-        text, lines = "", ["Paste the line from the backend (key s)."]
+        text, lines = "", ["Paste the line copied from the backend."]
         while True:
-            line = s.ask("Add backend", lines)
+            line = s.ask("Add a backend", lines)
             if line is None:
                 return
             text += " " + line
             r = parse_backend(text)
             if r and r[1]:
                 break
-            lines = ["Now paste the password."] if r else ["Not a backend line. Paste again."]
+            lines = ["Now paste the password."] if r else ["That is not a backend line. Paste it again."]
             if not r:
                 text = ""
         try:
@@ -1029,7 +1208,7 @@ class App:
             s.todo.append(lambda: s.modal("T3 Code", ["Provider 'dough' updated.", "Restart T3 Code if it is open."]))
         else:
             cmd = t3_command(url, c["proxy_password"])
-            s.todo.append(lambda: s.copy(cmd, "run where T3 Code is installed"))
+            s.todo.append(lambda: s.copy(cmd, "Run this where T3 Code is installed"))
 
     def run(s):
         threading.Thread(target=s.poll, daemon=True).start()
