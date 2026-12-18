@@ -6,7 +6,8 @@
                         get a menu: reuse it, or start another one
   ./start.py --open   same, and open the link in your browser
   ./start.py stop     stop a runner (a menu when more than one is up)
-  ./start.py -a NAME  use that gh account (asked from a menu when several are logged in)
+  ./start.py -a NAME  use that gh account (asked from a menu when several are logged in;
+                        the one you used last is listed first)
 
 Needs: gh (logged in). Log in on the page with the pass repo secret.
 The first runner gets the fixed dough_url address (needs the cf_token secret and the dough_url
@@ -37,6 +38,7 @@ DIM, BOLD, ACC, RST = ("\033[2m", "\033[1m", "\033[38;2;227;123;102m", "\033[0m"
 BLOCK = 46
 EST = [10, 10, 50, 300]
 CACHE = Path.home() / ".cache" / "dough-timings.json"
+ACCOUNT = Path.home() / ".cache" / "dough-account"
 
 
 def _margins():
@@ -155,18 +157,40 @@ def accounts():
         return []
 
 
+def last_account():
+    try:
+        return ACCOUNT.read_text().strip()
+    except OSError:
+        return ""
+
+
+def remember_account(name):
+    try:
+        ACCOUNT.parent.mkdir(parents=True, exist_ok=True)
+        ACCOUNT.write_text(name + "\n")
+    except OSError:
+        pass
+
+
 def use_account(want):
     found = accounts()
+    last = last_account()
+    found.sort(key=lambda a: a[0] != last)  # the account used last time comes first
     names = [n for n, _ in found]
     if want:
         if want not in names:
             die(f"gh has no account '{want}' (have: {', '.join(names) or 'none'})")
         name = want
+        remember_account(name)
     elif len(found) > 1:
         c = pick("Which GitHub account?", [n + ("  (active)" if a else "") for n, a in found])
         if c is not None and c < 0:
             sys.exit(130)
-        name = names[c] if c is not None else next(n for n, a in found if a)
+        if c is None:  # no terminal to ask on: the last one used, else gh's active one
+            name = names[0] if last in names else next(n for n, a in found if a)
+        else:
+            name = names[c]
+            remember_account(name)
     else:
         return
     tok = gh("auth", "token", "-u", name).stdout.strip()
