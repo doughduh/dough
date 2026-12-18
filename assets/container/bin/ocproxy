@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """ocproxy - one stable endpoint in front of several OpenCode servers, with failover.
 
+  ocproxy setup              start proxy + tunnel and add the 'dough' provider to T3 Code
+  ocproxy t3                 print the command that adds the 'dough' provider to T3 Code
   ocproxy up                 start proxy + tunnel, print URL + password for T3 Code
   ocproxy add [url pw [name]]  add a backend (or paste oclink output on stdin)
   ocproxy rm <name>          remove a backend
@@ -227,7 +229,7 @@ def tunnel_url():
     return m[0] if m else ""
 
 
-def up():
+def ensure_up():
     cfg = load()
     os.makedirs(CACHE, exist_ok=True)
     if not running():
@@ -259,7 +261,61 @@ def up():
             url = tunnel_url()
             if url:
                 break
-    print(f"Server URL:      {url}\nServer password: {cfg['password']}")
+    if not url:
+        sys.exit("tunnel did not come up - see " + CACHE + "/tunnel.log")
+    return url, cfg["password"]
+
+
+def up():
+    url, pw = ensure_up()
+    print(f"Server URL:      {url}\nServer password: {pw}")
+
+
+T3_SETTINGS = os.environ.get("T3_SETTINGS", HOME + "/.t3/userdata/settings.json")
+
+
+def t3_apply(url, pw, path):
+    with open(path) as f:
+        d = json.load(f)  # invalid JSON aborts here, nothing is written
+    i = d.setdefault("providerInstances", {}).setdefault("dough", {})
+    i.update(driver="opencode", displayName="Dough", enabled=True, serverUrl=url, serverPassword=pw)
+    i.setdefault("config", {}).update(serverUrl=url, serverPassword=pw)
+    with open(path + ".bak", "w") as f:
+        json.dump(json.load(open(path)), f, indent=2)
+    with open(path, "w") as f:
+        json.dump(d, f, indent=2)
+
+
+def t3_command(url, pw):
+    return ("python3 -c 'import json,pathlib; p=pathlib.Path.home()/\".t3/userdata/settings.json\"; "
+            "d=json.loads(p.read_text()); i=d.setdefault(\"providerInstances\",{}).setdefault(\"dough\",{}); "
+            f"i.update(driver=\"opencode\",displayName=\"Dough\",enabled=True,serverUrl=\"{url}\",serverPassword=\"{pw}\"); "
+            f"i.setdefault(\"config\",{{}}).update(serverUrl=\"{url}\",serverPassword=\"{pw}\"); "
+            "p.write_text(json.dumps(d,indent=2))'")
+
+
+def print_t3(url, pw):
+    cmd = t3_command(url, pw)
+    print(cmd)
+    if sys.stdout.isatty():
+        sys.stdout.write("\033]52;c;" + base64.b64encode(cmd.encode()).decode() + "\a")
+        print("\n(copied to clipboard if your terminal allows it)")
+
+
+def setup():
+    url, pw = ensure_up()
+    print(f"Proxy is up:  {url}")
+    if os.path.exists(T3_SETTINGS):
+        try:
+            t3_apply(url, pw, T3_SETTINGS)
+        except Exception as e:
+            sys.exit(f"could not update {T3_SETTINGS}: {e}\nnothing was changed")
+        print(f"T3 Code: provider 'dough' set in {T3_SETTINGS} (backup: {T3_SETTINGS}.bak)")
+        print("Restart T3 Code if it is open.")
+    else:
+        print(f"T3 Code settings not found here ({T3_SETTINGS}).")
+        print("Run this on the machine where T3 Code is installed:\n")
+        print_t3(url, pw)
 
 
 def add(args):
@@ -297,6 +353,11 @@ def main():
         srv.serve_forever()
     elif cmd == "up":
         up()
+    elif cmd == "setup":
+        setup()
+    elif cmd == "t3":
+        url, pw = ensure_up()
+        print_t3(url, pw)
     elif cmd == "add":
         add(a)
     elif cmd == "rm":
