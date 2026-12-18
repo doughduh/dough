@@ -690,12 +690,21 @@ class App:
             s.wake.clear()
 
     def probe(s):
+        busy = set()
+
+        def one(b):  # one thread per backend, so a dead one cannot hold up the others
+            try:
+                s.probes[b["url"]] = (http_get(b["url"] + "/api/info", b["pw"], 4), time.time(), b["pw"])
+            finally:
+                busy.discard(b["url"])
+
         while s.running:
             try:
                 for b in load_cfg()["backends"]:
                     old = s.probes.get(b["url"])
-                    if not old or time.time() - old[1] > 15 or old[2] != b["pw"]:
-                        s.probes[b["url"]] = (http_get(b["url"] + "/api/info", b["pw"], 4), time.time(), b["pw"])
+                    if b["url"] not in busy and (not old or time.time() - old[1] > 15 or old[2] != b["pw"]):
+                        busy.add(b["url"])
+                        threading.Thread(target=one, args=(b,), daemon=True).start()
             except Exception as e:
                 log(f"probe error: {e}")
             time.sleep(2)
