@@ -7,7 +7,9 @@ set -euo pipefail
 PWFILE="$HOME/.opencode-server-password"
 CF="$HOME/.local/bin/cloudflared"
 PORT=4096
-LOG="$HOME/.oclink-tunnel.log"
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/oclink"
+mkdir -p "$CACHE"
+LOG="$CACHE/tunnel.log"
 
 if [ ! -x "$CF" ]; then
   mkdir -p "$HOME/.local/bin"
@@ -24,7 +26,7 @@ PW=$(cat "$PWFILE")
 
 if ! curl -fsS --max-time 3 -u "opencode:$PW" "http://127.0.0.1:$PORT/api/info" >/dev/null 2>&1; then
   OPENCODE_SERVER_PASSWORD="$PW" setsid nohup opencode serve --hostname 0.0.0.0 --port "$PORT" \
-    > "$HOME/.oclink-opencode.log" 2>&1 < /dev/null &
+    > "$CACHE/opencode.log" 2>&1 < /dev/null &
   for _ in $(seq 1 20); do
     curl -fsS --max-time 2 -u "opencode:$PW" "http://127.0.0.1:$PORT/api/info" >/dev/null 2>&1 && break
     sleep 1

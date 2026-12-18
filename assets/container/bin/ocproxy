@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""ocproxy - one stable endpoint in front of several OpenCode servers, with failover.
+
+  ocproxy up                 start proxy + tunnel, print URL + password for T3 Code
+  ocproxy add [url pw [name]]  add a backend (or paste oclink output on stdin)
+  ocproxy rm <name>          remove a backend
+  ocproxy ls                 list backends and their state
+  ocproxy next               mark the current backend exhausted, switch to the next
+  ocproxy clear              clear all cooldowns
+  ocproxy serve              run the proxy in the foreground
+"""
+import base64, http.client, http.server, json, os, re, secrets, subprocess, sys, threading, time
+import urllib.parse, urllib.request
+
+HOME = os.path.expanduser("~")
+CFG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"), "ocproxy")
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", HOME + "/.cache"), "ocproxy")
+CFG = CFG_DIR + "/config.json"
+PORT = int(os.environ.get("OCPROXY_PORT", "4100"))
+CF = HOME + "/.local/bin/cloudflared"
+BAD_STATUS = {401, 402, 429, 502, 503, 504, 530}
+HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
+       "trailers", "transfer-encoding", "upgrade"}
+QUOTA = re.compile(r"rate.?limit|quota|insufficient[_ ](?:credit|balance|funds)|usage limit|"
+                   r"out of credits|credit balance|too many requests", re.I)
+ERR = re.compile(r"error", re.I)
+lock = threading.Lock()
+cool_until = {}
+
+
+def log(msg):
+    os.makedirs(CACHE, exist_ok=True)
+    with open(CACHE + "/proxy.log", "a") as f:
+        f.write(time.strftime("%F %T ") + msg + "\n")
+
+
+def save(c):
+    os.makedirs(CFG_DIR, exist_ok=True)
+    tmp = CFG + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(c, f, indent=2)
+    os.replace(tmp, CFG)
+
+
+def load():
+    if not os.path.exists(CFG):
+        save({"password": secrets.token_hex(24), "cooldown": 600,
+              "scan_streams": True, "backends": []})
+    with open(CFG) as f:
+        return json.load(f)
+
+
+def cool(name, secs, why):
+    with lock:
+        cool_until[name] = time.time() + secs
+    log(f"cooldown {name} {int(secs)}s: {why}")
+
+
+def order(cfg):
+    now = time.time()
+    with lock:
+        cd = dict(cool_until)
+    bs = cfg["backends"]
+    ready = [b for b in bs if cd.get(b["name"], 0) <= now]
+    rest = sorted((b for b in bs if b not in ready), key=lambda b: cd[b["name"]])
+    return ready + rest
+
+
+def state(cfg):
+    now = time.time()
+    with lock:
+        cd = dict(cool_until)
+    out = []
+    for b in cfg["backends"]:
+        left = int(cd.get(b["name"], 0) - now)
+        out.append({"name": b["name"], "url": b["url"],
+                    "state": "cooling" if left > 0 else "ready", "seconds_left": max(left, 0)})
+    return out
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def authed(self, cfg):
+        h = self.headers.get("Authorization", "")
+        if not h.startswith("Basic "):
+            return False
+        try:
+            _, _, pw = base64.b64decode(h[6:]).decode().partition(":")
+        except Exception:
+            return False
+        return secrets.compare_digest(pw, cfg["password"])
+
+    def reply(self, code, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_any(self):
+        cfg = load()
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n) if n else None
+        if self.command != "OPTIONS" and not self.authed(cfg):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="ocproxy"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path.startswith("/__ocproxy/"):
+            return self.control(cfg)
+        secs = cfg.get("cooldown", 600)
+        for b in order(cfg):
+            u = urllib.parse.urlsplit(b["url"])
+            Conn = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+            try:
+                c = Conn(u.netloc, timeout=30)
+                hdrs = {k: v for k, v in self.headers.items()
+                        if k.lower() not in HOP | {"host", "authorization", "accept-encoding", "content-length"}}
+                hdrs["Host"] = u.netloc
+                hdrs["Authorization"] = "Basic " + base64.b64encode(f"opencode:{b['pw']}".encode()).decode()
+                if body is not None:
+                    hdrs["Content-Length"] = str(len(body))
+                c.request(self.command, self.path, body, hdrs)
+                r = c.getresponse()
+            except Exception as e:
+                cool(b["name"], secs, f"connect failed: {e}")
+                continue
+            if r.status in BAD_STATUS:
+                cool(b["name"], secs, f"HTTP {r.status}")
+                r.read()
+                c.close()
+                continue
+            return self.stream(cfg, b, c, r, secs)
+        self.reply(503, {"error": "no backend available", "backends": state(cfg)})
+
+    def stream(self, cfg, b, c, r, secs):
+        try:
+            c.sock.settimeout(3600)
+        except Exception:
+            pass
+        ctype = r.headers.get("Content-Type", "")
+        scan = cfg.get("scan_streams", True) and ("event-stream" in ctype or "json" in ctype)
+        self.send_response(r.status, r.reason)
+        for k, v in r.headers.items():
+            if k.lower() in HOP or k.lower() in ("content-length", "date", "server"):
+                continue
+            self.send_header(k, v)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        flagged = False
+        try:
+            if self.command != "HEAD":
+                while True:
+                    chunk = r.read1(65536)
+                    if not chunk:
+                        break
+                    if scan and not flagged:
+                        t = chunk.decode("utf-8", "ignore")
+                        if ERR.search(t) and QUOTA.search(t):
+                            flagged = True
+                            cool(b["name"], secs, "quota/rate-limit error in response stream")
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            c.close()
+
+    def control(self, cfg):
+        p = self.path.split("?")[0][len("/__ocproxy/"):]
+        secs = cfg.get("cooldown", 600)
+        if p == "status":
+            return self.reply(200, {"backends": state(cfg)})
+        if p == "next":
+            cur = [b for b in order(cfg)][:1]
+            if cur:
+                cool(cur[0]["name"], secs, "manual next")
+            return self.reply(200, {"backends": state(cfg)})
+        if p == "clear":
+            with lock:
+                cool_until.clear()
+            return self.reply(200, {"backends": state(cfg)})
+        self.reply(404, {"error": "unknown control path"})
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_HEAD = handle_any
+
+
+def ctl(path, method="GET"):
+    cfg = load()
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/__ocproxy/{path}", method=method,
+                                 data=b"" if method == "POST" else None)
+    req.add_header("Authorization", "Basic " + base64.b64encode(f"x:{cfg['password']}".encode()).decode())
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return json.load(r)
+
+
+def running():
+    try:
+        ctl("status")
+        return True
+    except Exception:
+        return False
+
+
+def show(bs):
+    if not bs:
+        print("no backends yet - run: ocproxy add")
+    for i, b in enumerate(bs):
+        s = "ready" if b["state"] == "ready" else f"cooling {b['seconds_left']}s"
+        print(f"{i + 1}. {b['name']:<8} {s:<14} {b['url']}")
+
+
+def tunnel_url():
+    try:
+        t = open(CACHE + "/tunnel.log").read()
+    except OSError:
+        return ""
+    m = [u for u in re.findall(r"https://[a-z0-9-]+\.trycloudflare\.com", t) if not u.startswith("https://api.")]
+    return m[0] if m else ""
+
+
+def up():
+    cfg = load()
+    os.makedirs(CACHE, exist_ok=True)
+    if not running():
+        out = open(CACHE + "/proxy.out", "ab")
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve"], stdout=out, stderr=out,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(20):
+            time.sleep(0.5)
+            if running():
+                break
+    if not os.access(CF, os.X_OK):
+        os.makedirs(os.path.dirname(CF), exist_ok=True)
+        subprocess.run(["curl", "-fsSL", "--max-time", "60", "-o", CF,
+                        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"], check=True)
+        os.chmod(CF, 0o755)
+    pat = f"cloudflared tunnel --no-autoupdate --url http://127.0.0.1:{PORT}"
+    alive = subprocess.run(["pgrep", "-f", pat], capture_output=True).returncode == 0
+    url = tunnel_url() if alive else ""
+    if not url:
+        try:
+            os.remove(CACHE + "/tunnel.log")
+        except OSError:
+            pass
+        subprocess.Popen([CF, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{PORT}"],
+                         stdout=open(CACHE + "/tunnel.log", "wb"), stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(30):
+            time.sleep(1)
+            url = tunnel_url()
+            if url:
+                break
+    print(f"Server URL:      {url}\nServer password: {cfg['password']}")
+
+
+def add(args):
+    if len(args) >= 2:
+        url, pw = args[0], args[1]
+        name = args[2] if len(args) > 2 else None
+    else:
+        t = sys.stdin.read()
+        mu = re.search(r"https?://\S+", t)
+        mp = re.search(r"password:\s*(\S+)", t, re.I)
+        if not (mu and mp):
+            sys.exit("usage: ocproxy add <url> <password> [name]   (or paste oclink output on stdin)")
+        url, pw, name = mu.group(0), mp.group(1), None
+    cfg = load()
+    url = url.rstrip("/")
+    for b in cfg["backends"]:
+        if b["url"] == url:
+            b["pw"] = pw
+            save(cfg)
+            return print(f"updated {b['name']}")
+    names = {b["name"] for b in cfg["backends"]}
+    name = name or next(f"b{i}" for i in range(1, 999) if f"b{i}" not in names)
+    cfg["backends"].append({"name": name, "url": url, "pw": pw})
+    save(cfg)
+    print(f"added {name}")
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    a = sys.argv[2:]
+    if cmd == "serve":
+        load()
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H)
+        srv.daemon_threads = True
+        srv.serve_forever()
+    elif cmd == "up":
+        up()
+    elif cmd == "add":
+        add(a)
+    elif cmd == "rm":
+        cfg = load()
+        cfg["backends"] = [b for b in cfg["backends"] if b["name"] != (a[0] if a else "")]
+        save(cfg)
+    elif cmd in ("ls", "status"):
+        cfg = load()
+        show(ctl("status")["backends"] if running() else
+             [{"name": b["name"], "url": b["url"], "state": "ready", "seconds_left": 0} for b in cfg["backends"]])
+    elif cmd == "next":
+        show(ctl("next", "POST")["backends"])
+    elif cmd == "clear":
+        show(ctl("clear", "POST")["backends"])
+    else:
+        print(__doc__)
+
+
+main()
