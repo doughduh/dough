@@ -1,0 +1,1116 @@
+#!/usr/bin/env python3
+"""ocdough - run an OpenCode backend and/or a failover proxy for T3 Code, from one TUI.
+
+  ocdough                          open the TUI
+  ocdough add URL PASSWORD [name]  add a backend to the proxy without opening the TUI
+"""
+import base64, curses, http.client, http.server, json, locale, os, re, secrets, shutil, signal
+import subprocess, sys, textwrap, threading, time, urllib.error, urllib.parse, urllib.request
+
+HOME = os.path.expanduser("~")
+CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"), "ocdough")
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", HOME + "/.cache"), "ocdough")
+CFG = CONF + "/config.json"
+STATE = CACHE + "/state.json"
+SELF = os.path.abspath(__file__)
+T3_SETTINGS = os.environ.get("T3_SETTINGS", HOME + "/.t3/userdata/settings.json")
+CF_PATH = HOME + "/.local/bin/cloudflared"
+CF_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
+       "trailers", "transfer-encoding", "upgrade"}
+# 401 = wrong password, 402/429 = quota, 5xx + Cloudflare 52x = backend or tunnel down
+BAD_STATUS = {401, 402, 429, 502, 503, 504} | set(range(520, 531))
+QUOTA = re.compile(r"rate.?limit|quota|insufficient[_ ](?:credit|balance|funds)|usage limit|out of credits|"
+                   r"credit balance|too many requests|payment required|billing|"
+                   r"\"status(?:code)?\"\s*:\s*(?:429|402)\b", re.I)
+DEFAULTS = {"proxy_port": 4100, "server_port": 4096, "cooldown": 600, "scan_streams": True, "backends": []}
+
+
+# ---------------------------------------------------------------- basics
+def b64(s):
+    return base64.b64encode(s.encode()).decode()
+
+
+def log(msg):
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        p = CACHE + "/ocdough.log"
+        if os.path.exists(p) and os.path.getsize(p) > 500_000:
+            os.replace(p, p + ".1")
+        with open(p, "a") as f:
+            f.write(time.strftime("%F %T ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def save_cfg(c):
+    os.makedirs(CONF, exist_ok=True)
+    tmp = CFG + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(c, f, indent=2)
+    os.replace(tmp, CFG)
+
+
+def load_cfg():
+    if not os.path.exists(CFG):
+        c = dict(DEFAULTS, backends=[], proxy_password=secrets.token_hex(24), server_password=secrets.token_hex(24))
+        try:  # carry over the old ocproxy / oclink files
+            o = json.load(open(HOME + "/.config/ocproxy/config.json"))
+            c.update(proxy_password=o["password"], backends=o["backends"], cooldown=o.get("cooldown", 600))
+        except (OSError, ValueError, KeyError):
+            pass
+        try:
+            pw = open(HOME + "/.opencode-server-password").read().strip()
+            if pw:
+                c["server_password"] = pw
+        except OSError:
+            pass
+        save_cfg(c)
+    with open(CFG) as f:
+        c = json.load(f)
+    for k, v in DEFAULTS.items():
+        c.setdefault(k, v)
+    for env, key in (("OCDOUGH_PROXY_PORT", "proxy_port"), ("OCDOUGH_SERVER_PORT", "server_port")):
+        if os.environ.get(env):
+            c[key] = int(os.environ[env])
+    return c
+
+
+def parse_backend(text):
+    """Pull (url, password) out of 'ocdough add URL PW', 'Server URL: ..', or plain 'URL PW'."""
+    u = re.search(r"https?://[^\s'\"]+", text)
+    if not u:
+        return None
+    rest = text[:u.start()] + " " + text[u.end():]
+    m = re.search(r"password:\s*(\S+)", rest, re.I)
+    if m:
+        pw = m.group(1)
+    else:
+        toks = [t.strip("'\"") for t in re.findall(r"'[^']*'|\"[^\"]*\"|\S+", rest)]
+        toks = [t for t in toks if t and t.lower() not in ("ocdough", "add", "server", "url:", "password:")]
+        hexs = [t for t in toks if re.fullmatch(r"[0-9a-fA-F]{16,}", t)]
+        pw = hexs[0] if hexs else (toks[0] if toks else None)
+    return u.group(0).rstrip("/"), pw
+
+
+def add_backend(url, pw, name=None):
+    c = load_cfg()
+    url = url.rstrip("/")
+    for b in c["backends"]:
+        if b["url"] == url:
+            b["pw"] = pw
+            save_cfg(c)
+            return f"updated {b['name']}"
+    names = {b["name"] for b in c["backends"]}
+    if name and name in names:
+        raise ValueError(f"name '{name}' is taken")
+    name = name or next(f"b{i}" for i in range(1, 10000) if f"b{i}" not in names)
+    c["backends"].append({"name": name, "url": url, "pw": pw})
+    save_cfg(c)
+    return f"added {name}"
+
+
+# ---------------------------------------------------------------- processes
+PROCS = {}
+
+
+def pidfile(n):
+    return f"{CACHE}/{n}.pid"
+
+
+def read_pid(n):
+    try:
+        return int(open(pidfile(n)).read())
+    except (OSError, ValueError):
+        return 0
+
+
+def alive(n, needle):
+    p = PROCS.get(n)
+    if p:
+        p.poll()  # reap it if it died, so it does not linger as a zombie
+    pid = read_pid(n)
+    if not pid:
+        return False
+    try:
+        cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="ignore")
+    except OSError:
+        return False
+    return needle in cmd
+
+
+def spawn(n, argv, env=None, truncate=False):
+    os.makedirs(CACHE, exist_ok=True)
+    lf = open(f"{CACHE}/{n}.log", "wb" if truncate else "ab")
+    p = subprocess.Popen(argv, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         start_new_session=True, env=env)
+    lf.close()
+    PROCS[n] = p
+    with open(pidfile(n), "w") as f:
+        f.write(str(p.pid))
+
+
+def stop(n, needle):
+    pid = read_pid(n)
+    if pid and alive(n, needle):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(pid, sig)
+            except OSError:
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+            for _ in range(30):
+                time.sleep(0.1)
+                if not alive(n, needle):
+                    break
+            if not alive(n, needle):
+                break
+    try:
+        os.remove(pidfile(n))
+    except OSError:
+        pass
+
+
+def tunnel_url(n):
+    try:
+        t = open(f"{CACHE}/{n}.log", errors="ignore").read()
+    except OSError:
+        return ""
+    for u in re.findall(r"https://[a-z0-9-]+\.trycloudflare\.com", t):
+        if not u.startswith("https://api."):
+            return u
+    return ""
+
+
+def cf_bin():
+    return shutil.which("cloudflared") or (CF_PATH if os.access(CF_PATH, os.X_OK) else None)
+
+
+def ensure_cf(say):
+    if cf_bin():
+        return cf_bin()
+    say("downloading cloudflared...")
+    os.makedirs(os.path.dirname(CF_PATH), exist_ok=True)
+    r = subprocess.run(["curl", "-fsSL", "--max-time", "120", "-o", CF_PATH, CF_URL], capture_output=True)
+    if r.returncode:
+        raise RuntimeError("could not download cloudflared (no network?)")
+    os.chmod(CF_PATH, 0o755)
+    return CF_PATH
+
+
+def tail_of(n, k=4):
+    try:
+        return " | ".join(open(f"{CACHE}/{n}.log", errors="ignore").read().strip().splitlines()[-k:])
+    except OSError:
+        return ""
+
+
+def start_tunnel(n, port, say):
+    if alive(n, "cloudflared") and tunnel_url(n):
+        return
+    cf = ensure_cf(say)
+    stop(n, "cloudflared")
+    say("opening tunnel...")
+    spawn(n, [cf, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port}"], truncate=True)
+    for _ in range(45):
+        time.sleep(1)
+        if tunnel_url(n):
+            log(f"{n}: {tunnel_url(n)}")
+            return
+        if not alive(n, "cloudflared"):
+            break
+    log(f"{n} failed: {tail_of(n)}")
+    raise RuntimeError("tunnel did not come up (see Log tab)")
+
+
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never use env proxies
+
+
+def http_get(url, pw, timeout=3, user="opencode"):
+    req = urllib.request.Request(url)
+    req.add_header("Authorization", "Basic " + b64(f"{user}:{pw}"))
+    try:
+        with _opener.open(req, timeout=timeout) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return None
+
+
+def opencode_bin():
+    return shutil.which("opencode") or HOME + "/.opencode/bin/opencode"
+
+
+def start_server(say):
+    c = load_cfg()
+    port = c["server_port"]
+    url = f"http://127.0.0.1:{port}/api/info"
+    if not (alive("server", "opencode") and http_get(url, c["server_password"]) == 200):
+        say("starting OpenCode...")
+        stop("server", "opencode")
+        env = dict(os.environ, OPENCODE_SERVER_PASSWORD=c["server_password"])
+        # 127.0.0.1 only: the tunnel connects locally, nothing else should reach it
+        spawn("server", [opencode_bin(), "serve", "--hostname", "127.0.0.1", "--port", str(port)], env)
+        for _ in range(30):
+            time.sleep(1)
+            if http_get(url, c["server_password"]) == 200:
+                break
+            if not alive("server", "opencode"):
+                break
+        else:
+            raise RuntimeError("OpenCode did not answer (see Log tab)")
+        if not alive("server", "opencode"):
+            log("server failed: " + tail_of("server"))
+            raise RuntimeError("OpenCode exited right away (see Log tab)")
+    start_tunnel("server-tunnel", port, say)
+
+
+def stop_server():
+    stop("server-tunnel", "cloudflared")
+    stop("server", "opencode")
+
+
+def start_proxy(say):
+    c = load_cfg()
+    if not (alive("proxy", "ocdough") and ctl("status")):
+        say("starting proxy...")
+        stop("proxy", "ocdough")
+        spawn("proxy", [sys.executable, SELF, "serve"])
+        for _ in range(20):
+            time.sleep(0.5)
+            if ctl("status"):
+                break
+        else:
+            log("proxy failed: " + tail_of("proxy"))
+            raise RuntimeError("proxy did not start (see Log tab)")
+    start_tunnel("proxy-tunnel", c["proxy_port"], say)
+
+
+def stop_proxy():
+    stop("proxy-tunnel", "cloudflared")
+    stop("proxy", "ocdough")
+
+
+def ctl(path, method="GET"):
+    """Ask the running proxy daemon; None if it is not answering."""
+    try:
+        c = load_cfg()
+        req = urllib.request.Request(f"http://127.0.0.1:{c['proxy_port']}/__ocdough/{path}", method=method,
+                                     data=b"" if method == "POST" else None)
+        req.add_header("Authorization", "Basic " + b64("x:" + c["proxy_password"]))
+        with _opener.open(req, timeout=2) as r:
+            return json.load(r)
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- proxy daemon
+P_LOCK = threading.Lock()
+COOL = {}
+CURRENT = [None]
+_last_cfg = [None]
+
+
+def get_cfg():
+    try:
+        _last_cfg[0] = load_cfg()
+    except Exception:
+        if _last_cfg[0] is None:
+            raise
+    return _last_cfg[0]
+
+
+def save_state():
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        with open(STATE + ".tmp", "w") as f:
+            json.dump({"cool": COOL, "current": CURRENT[0]}, f)
+        os.replace(STATE + ".tmp", STATE)
+    except OSError:
+        pass
+
+
+def load_state():
+    try:
+        d = json.load(open(STATE))
+        COOL.update({k: float(v) for k, v in d.get("cool", {}).items()})
+        CURRENT[0] = d.get("current")
+    except (OSError, ValueError):
+        pass
+
+
+def cool(name, secs, why):
+    with P_LOCK:
+        COOL[name] = time.time() + secs
+        save_state()
+    log(f"proxy: {name} cooling {int(secs)}s - {why}")
+
+
+def mark_good(name):
+    with P_LOCK:
+        if CURRENT[0] != name:
+            old, CURRENT[0] = CURRENT[0], name
+            save_state()
+            log(f"proxy: now using {name}" + (f" (was {old})" if old else ""))
+
+
+def order(cfg):
+    """Backends to try: the current one first (stay put while it works), then config order."""
+    now = time.time()
+    with P_LOCK:
+        cd, cur = dict(COOL), CURRENT[0]
+    bs = cfg["backends"]
+    ready = [b for b in bs if cd.get(b["name"], 0) <= now]
+    ready.sort(key=lambda b: b["name"] != cur)  # stable
+    rest = sorted((b for b in bs if b not in ready), key=lambda b: cd[b["name"]])
+    return ready + rest
+
+
+def pstate(cfg):
+    now = time.time()
+    with P_LOCK:
+        cd = dict(COOL)
+    out = [{"name": b["name"], "url": b["url"], "state": "cooling" if cd.get(b["name"], 0) > now else "ready",
+            "seconds_left": max(int(cd.get(b["name"], 0) - now), 0)} for b in cfg["backends"]]
+    first = order(cfg)[:1]
+    cur = first[0]["name"] if first and any(o["name"] == first[0]["name"] and o["state"] == "ready" for o in out) else None
+    return {"backends": out, "current": cur}
+
+
+def errish(o):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if v and "error" in str(k).lower():
+                return True
+            if k == "type" and isinstance(v, str) and "error" in v.lower():
+                return True
+            if errish(v):
+                return True
+    elif isinstance(o, list):
+        return any(errish(x) for x in o)
+    return False
+
+
+class Scanner:
+    """Spots a quota/rate-limit error in a response, without tripping on normal chat text."""
+
+    def __init__(self, sse):
+        self.sse, self.buf, self.total, self.hit = sse, "", 0, None
+
+    def feed(self, b):
+        if self.hit or self.total > 1_000_000:
+            return
+        self.total += len(b)
+        self.buf += b.decode("utf-8", "ignore")
+        if self.sse:
+            *lines, self.buf = self.buf.split("\n")
+            for ln in lines:
+                self.line(ln)
+            if len(self.buf) > 200_000:
+                self.buf = ""
+
+    def end(self):
+        if self.hit:
+            return
+        if self.sse:
+            self.line(self.buf)
+        else:
+            self.check(self.buf)
+
+    def line(self, ln):
+        ln = ln.strip()
+        if ln.startswith("data:"):
+            self.check(ln[5:].strip())
+
+    def check(self, t):
+        try:
+            o = json.loads(t)
+        except ValueError:
+            return
+        if errish(o) and QUOTA.search(json.dumps(o)):
+            self.hit = t[:300]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def authed(self, cfg):
+        h = self.headers.get("Authorization", "")
+        if not h.startswith("Basic "):
+            return False
+        try:
+            _, _, pw = base64.b64decode(h[6:]).decode().partition(":")
+        except Exception:
+            return False
+        return secrets.compare_digest(pw, cfg["proxy_password"])
+
+    def reply(self, code, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def read_body(self):
+        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            out = b""
+            while True:
+                n = int((self.rfile.readline().strip().split(b";")[0]) or b"0", 16)
+                if n == 0:
+                    while self.rfile.readline().strip():
+                        pass
+                    return out
+                out += self.rfile.read(n)
+                self.rfile.readline()
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else None
+
+    def handle_any(self):
+        cfg = get_cfg()
+        body = self.read_body()
+        if self.command != "OPTIONS" and not self.authed(cfg):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="ocdough"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path.startswith("/__ocdough/"):
+            return self.control(cfg)
+        secs = cfg["cooldown"]
+        for b in order(cfg):
+            u = urllib.parse.urlsplit(b["url"])
+            Conn = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+            try:
+                c = Conn(u.netloc, timeout=10)
+                hdrs = {k: v for k, v in self.headers.items()
+                        if k.lower() not in HOP | {"host", "authorization", "accept-encoding", "content-length"}}
+                hdrs["Host"] = u.netloc
+                hdrs["Authorization"] = "Basic " + b64(f"opencode:{b['pw']}")
+                if body is not None:
+                    hdrs["Content-Length"] = str(len(body))
+                c.request(self.command, self.path, body, hdrs)
+                r = c.getresponse()
+            except Exception as e:
+                cool(b["name"], secs, f"connect failed: {e}")
+                continue
+            if r.status in BAD_STATUS:
+                cool(b["name"], secs, f"HTTP {r.status}")
+                try:
+                    r.read()
+                except Exception:
+                    pass
+                c.close()
+                continue
+            mark_good(b["name"])
+            return self.stream(cfg, b, c, r, secs)
+        self.reply(503, {"error": "no backend available", **pstate(cfg)})
+
+    def stream(self, cfg, b, c, r, secs):
+        try:
+            c.sock.settimeout(3600)
+        except Exception:
+            pass
+        ctype = r.headers.get("Content-Type", "")
+        sse = "event-stream" in ctype
+        scan = Scanner(sse) if cfg["scan_streams"] and (sse or "json" in ctype) else None
+        self.send_response(r.status, r.reason)
+        for k, v in r.headers.items():
+            if k.lower() in HOP or k.lower() in ("date", "server"):
+                continue
+            self.send_header(k, v)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        want = int(r.headers.get("Content-Length") or -1)
+        got = 0
+        try:
+            while self.command != "HEAD":
+                try:
+                    chunk = r.read1(65536)
+                except Exception as e:  # the backend died mid-response
+                    cool(b["name"], secs, f"stream broke: {e}")
+                    break
+                if not chunk:
+                    if 0 <= want and got < want:  # closed early: read1 does not raise for this
+                        cool(b["name"], secs, f"stream broke: got {got} of {want} bytes")
+                    break
+                got += len(chunk)
+                if scan:
+                    scan.feed(chunk)
+                    if scan.hit:
+                        cool(b["name"], secs, "quota/rate-limit error: " + scan.hit)
+                        scan = None
+                self.wfile.write(chunk)
+                self.wfile.flush()
+            if scan:
+                scan.end()
+                if scan.hit:
+                    cool(b["name"], secs, "quota/rate-limit error: " + scan.hit)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            c.close()
+
+    def control(self, cfg):
+        p = self.path.split("?")[0][len("/__ocdough/"):]
+        if p == "status":
+            return self.reply(200, pstate(cfg))
+        if p == "next":
+            first = order(cfg)[:1]
+            if first:
+                cool(first[0]["name"], cfg["cooldown"], "manual next")
+            return self.reply(200, pstate(cfg))
+        if p == "clear":
+            with P_LOCK:
+                COOL.clear()
+                save_state()
+            return self.reply(200, pstate(cfg))
+        self.reply(404, {"error": "unknown control path"})
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_HEAD = handle_any
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
+
+
+def serve():
+    cfg = load_cfg()
+    load_state()
+    try:
+        srv = Server(("127.0.0.1", cfg["proxy_port"]), Handler)
+    except OSError as e:
+        log(f"proxy: cannot listen on {cfg['proxy_port']}: {e}")
+        sys.exit(1)
+    signal.signal(signal.SIGTERM, lambda *a: threading.Thread(target=srv.shutdown).start())
+    log(f"proxy: listening on 127.0.0.1:{cfg['proxy_port']}")
+    srv.serve_forever()
+
+
+# ---------------------------------------------------------------- T3 Code
+def t3_state(cfg, url):
+    if not os.path.exists(T3_SETTINGS):
+        return "absent"
+    try:
+        i = json.load(open(T3_SETTINGS)).get("providerInstances", {}).get("dough")
+    except Exception:
+        return "broken"
+    if not i:
+        return "noprovider"
+    ok = url and i.get("serverUrl") == url and i.get("serverPassword") == cfg["proxy_password"]
+    return "sync" if ok else "stale"
+
+
+def t3_apply(url, pw):
+    with open(T3_SETTINGS) as f:
+        raw = f.read()
+    d = json.loads(raw)  # invalid JSON aborts here, nothing is written
+    i = d.setdefault("providerInstances", {}).setdefault("dough", {})
+    i.update(driver="opencode", displayName="Dough", enabled=True, serverUrl=url, serverPassword=pw)
+    i.setdefault("config", {}).update(serverUrl=url, serverPassword=pw)
+    with open(T3_SETTINGS + ".bak", "w") as f:
+        f.write(raw)
+    with open(T3_SETTINGS, "w") as f:
+        json.dump(d, f, indent=2)
+
+
+def t3_command(url, pw):
+    return ("python3 -c 'import json,pathlib; p=pathlib.Path.home()/\".t3/userdata/settings.json\"; "
+            "d=json.loads(p.read_text()); i=d.setdefault(\"providerInstances\",{}).setdefault(\"dough\",{}); "
+            f"i.update(driver=\"opencode\",displayName=\"Dough\",enabled=True,serverUrl=\"{url}\",serverPassword=\"{pw}\"); "
+            f"i.setdefault(\"config\",{{}}).update(serverUrl=\"{url}\",serverPassword=\"{pw}\"); "
+            "p.write_text(json.dumps(d,indent=2))'")
+
+
+# ---------------------------------------------------------------- TUI
+UNI = "UTF" in (locale.getpreferredencoding() or "").upper() and not os.environ.get("OCDOUGH_ASCII")
+DOT, RING, HALF, CROSS, ARROW, CHECK, BULLET = (
+    ("●", "○", "◐", "✕", "▸", "✓", "•") if UNI else ("*", "o", "~", "x", ">", "+", "."))
+TABS = ["Proxy", "Backend", "Log"]
+GREEN, YELLOW, RED, CYAN = 1, 2, 3, 4
+
+
+def mask(s):
+    return BULLET * 12 if s else "-"
+
+
+class App:
+    def __init__(s, scr):
+        s.scr = scr
+        s.tab, s.sel, s.reveal, s.logoff = 0, 0, False, 0
+        s.msg, s.busy = ("", 0, 0), ""
+        s.snap = {}
+        s.todo = []
+        s.running = True
+        s.wake = threading.Event()
+        s.probes = {}
+        curses.curs_set(0)
+        curses.start_color()
+        try:
+            curses.use_default_colors()
+            bg = -1
+        except curses.error:
+            bg = curses.COLOR_BLACK
+        for i, c in ((GREEN, curses.COLOR_GREEN), (YELLOW, curses.COLOR_YELLOW),
+                     (RED, curses.COLOR_RED), (CYAN, curses.COLOR_CYAN)):
+            curses.init_pair(i, c, bg)
+        scr.keypad(True)
+        scr.timeout(250)
+
+    # ---- background polling
+    def poll(s):
+        while s.running:
+            try:
+                cfg = load_cfg()
+                n = {"cfg": cfg}
+                n["server_alive"] = alive("server", "opencode")
+                n["server_ok"] = n["server_alive"] and http_get(
+                    f"http://127.0.0.1:{cfg['server_port']}/api/info", cfg["server_password"], 2) == 200
+                n["server_tunnel"] = alive("server-tunnel", "cloudflared")
+                n["server_url"] = tunnel_url("server-tunnel")
+                n["proxy"] = ctl("status")
+                n["proxy_alive"] = alive("proxy", "ocdough") and n["proxy"] is not None
+                n["proxy_tunnel"] = alive("proxy-tunnel", "cloudflared")
+                n["proxy_url"] = tunnel_url("proxy-tunnel")
+                n["t3"] = t3_state(cfg, n["proxy_url"] if n["proxy_tunnel"] else "")
+                n["probes"] = dict(s.probes)
+                s.snap = n
+            except Exception as e:
+                log(f"poll error: {e}")
+            s.wake.wait(1.5)
+            s.wake.clear()
+
+    def probe(s):
+        while s.running:
+            try:
+                for b in load_cfg()["backends"]:
+                    old = s.probes.get(b["url"])
+                    if not old or time.time() - old[1] > 15 or old[2] != b["pw"]:
+                        s.probes[b["url"]] = (http_get(b["url"] + "/api/info", b["pw"], 4), time.time(), b["pw"])
+            except Exception as e:
+                log(f"probe error: {e}")
+            time.sleep(2)
+
+    # ---- messages / tasks
+    def say(s, text, bad=0):
+        s.msg = (text, time.time(), bad)
+
+    def task(s, label, fn):
+        if s.busy:
+            return s.say("busy: " + s.busy, 1)
+
+        def run():
+            try:
+                fn(lambda t: setattr(s, "busy", t))
+                s.say(f"{label}: done")
+            except Exception as e:
+                s.say(f"{label}: {e}", 1)
+                log(f"{label} failed: {e}")
+            finally:
+                s.busy = ""
+                s.wake.set()
+
+        s.busy = label + "..."
+        threading.Thread(target=run, daemon=True).start()
+
+    # ---- drawing helpers
+    def put(s, y, x, text, attr=0):
+        h, w = s.scr.getmaxyx()
+        if 0 <= y < h and 0 <= x < w:
+            try:
+                s.scr.addstr(y, x, text[:max(w - x - (1 if y == h - 1 else 0), 0)], attr)
+            except curses.error:
+                pass
+
+    def row(s, y, parts, x=2):
+        for text, attr in parts:
+            s.put(y, x, text, attr)
+            x += len(text)
+
+    def dump(s):
+        path = os.environ.get("OCDOUGH_DUMP")
+        if path:
+            h, w = s.scr.getmaxyx()
+            with open(path, "w") as f:
+                f.write("\n".join(s.scr.instr(y, 0, w).decode(errors="replace").rstrip() for y in range(h)))
+
+    def box(s, title, lines, hint):
+        h, w = s.scr.getmaxyx()
+        inner = max(w - 6, 10)
+        body = []
+        for ln in lines:
+            body += [ln] if len(ln) <= inner else textwrap.wrap(ln, inner, break_long_words=True, break_on_hyphens=False)
+        bh = min(len(body) + 4, h)
+        bw = min(max([len(title) + 4, len(hint) + 4] + [len(x) + 4 for x in body]), w)
+        y0, x0 = max((h - bh) // 2, 0), max((w - bw) // 2, 0)
+        for y in range(y0, y0 + bh):
+            s.put(y, x0, " " * bw, curses.A_REVERSE)
+        s.put(y0, x0 + 2, f" {title} ", curses.A_REVERSE | curses.A_BOLD)
+        for i, ln in enumerate(body[:bh - 4]):
+            s.put(y0 + 2 + i, x0 + 2, ln, curses.A_REVERSE)
+        s.put(y0 + bh - 1, x0 + 2, hint, curses.A_REVERSE | curses.A_DIM)
+        s.dump()
+        s.scr.refresh()
+
+    def wait_key(s):
+        s.scr.timeout(-1)
+        try:
+            return s.scr.get_wch()
+        finally:
+            s.scr.timeout(250)
+
+    def modal(s, title, lines, hint="any key to close"):
+        s.draw()
+        s.box(title, lines, hint)
+        s.wait_key()
+
+    def confirm(s, text):
+        s.draw()
+        s.box("Confirm", [text], "y = yes   any other key = no")
+        return s.wait_key() in ("y", "Y")
+
+    def ask(s, title, lines, hint="Enter = accept   Esc = cancel"):
+        buf = ""
+        s.scr.timeout(-1)
+        try:
+            while True:
+                s.draw()
+                s.box(title, lines + ["", "> " + buf + "_"], hint)
+                ch = s.scr.get_wch()
+                if ch == "\x1b":
+                    return None
+                if ch in ("\n", "\r") or ch == curses.KEY_ENTER:
+                    return buf
+                if ch in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                    buf = buf[:-1]
+                elif isinstance(ch, str) and ch.isprintable():
+                    buf += ch
+        finally:
+            s.scr.timeout(250)
+
+    def copy(s, text, title, note=""):
+        seq = "\x1b]52;c;" + b64(text) + "\x07"
+        if os.environ.get("TMUX"):
+            seq = "\x1bPtmux;\x1b" + seq.replace("\x1b", "\x1b\x1b") + "\x1b\\"
+        try:
+            os.write(1, seq.encode())
+        except OSError:
+            pass
+        s.modal(title, ["Copied if your terminal allows it. Otherwise select this line:", "", text] +
+                ([""] + [note] if note else []))
+
+    # ---- screens
+    def draw(s):
+        scr = s.scr
+        scr.erase()
+        h, w = scr.getmaxyx()
+        if h < 12 or w < 56:
+            s.put(0, 0, "terminal too small (need 56x12)")
+            s.dump()
+            scr.refresh()
+            return
+        x = 1
+        for i, name in enumerate(TABS):
+            label = f" {i + 1} {name} "
+            s.put(0, x, label, curses.A_REVERSE | curses.A_BOLD if i == s.tab else 0)
+            x += len(label) + 1
+        s.put(0, w - 8, "ocdough", curses.A_BOLD)
+        s.put(1, 0, "-" * w, curses.A_DIM)
+        [s.draw_proxy, s.draw_backend, s.draw_log][s.tab](2, h - 4, w)
+        if s.busy:
+            s.put(h - 2, 2, s.busy, curses.color_pair(YELLOW) | curses.A_BOLD)
+        elif s.msg[0] and time.time() - s.msg[1] < 10:
+            s.put(h - 2, 2, s.msg[0], curses.color_pair(RED if s.msg[2] else GREEN))
+        keys = [
+            "s start/stop  a add  d delete  n next  x clear  t T3 setup  c copy  R new tunnel  [ ] order  v show  q quit",
+            "s start/stop  a copy 'add' line  c copy URL+password  R new tunnel  v show  q quit",
+            "up/down scroll  g/G top/bottom  q quit",
+        ][s.tab]
+        s.put(h - 1, 1, keys, curses.A_DIM)
+        s.dump()
+        scr.refresh()
+
+    def status(s, on, text_on, text_off="stopped", warn=False):
+        if on:
+            return [(DOT + " " + text_on, curses.color_pair(YELLOW if warn else GREEN) | curses.A_BOLD)]
+        return [(RING + " " + text_off, curses.A_DIM)]
+
+    def draw_proxy(s, y, h, w):
+        n = s.snap
+        if not n:
+            return s.put(y, 2, "loading...", curses.A_DIM)
+        cfg = n["cfg"]
+        pa, pt = n["proxy_alive"], n["proxy_tunnel"]
+        s.row(y, [("Proxy        ", curses.A_BOLD)] + s.status(pa, f"running  127.0.0.1:{cfg['proxy_port']}"))
+        if n["proxy_url"] and pt:
+            url = [(n["proxy_url"], curses.color_pair(CYAN))]
+        elif n["proxy_url"]:
+            url = [("tunnel is down - press R", curses.color_pair(RED))]
+        else:
+            url = [("-  (press s to start)", curses.A_DIM)]
+        s.row(y + 1, [("Public URL   ", curses.A_BOLD)] + url)
+        s.row(y + 2, [("Password     ", curses.A_BOLD), (cfg["proxy_password"] if s.reveal else mask(1), 0)])
+        t3 = n["t3"]
+        t3txt = {"sync": (CHECK + " provider 'dough' points here", GREEN),
+                 "stale": ("! provider 'dough' points elsewhere - press t", YELLOW),
+                 "noprovider": ("no 'dough' provider yet - press t", YELLOW),
+                 "broken": ("settings.json is not valid JSON", RED),
+                 "absent": ("T3 Code is not on this machine - press t for the command", None)}[t3]
+        s.row(y + 3, [("T3 Code      ", curses.A_BOLD),
+                      (t3txt[0], curses.color_pair(t3txt[1]) if t3txt[1] else curses.A_DIM)])
+        s.put(y + 5, 2, "Backends  (the proxy stays on one until it fails, then moves down the list)", curses.A_BOLD)
+        px = n["proxy"] or {}
+        states = {b["name"]: b for b in px.get("backends", [])}
+        bs = cfg["backends"]
+        s.sel = min(s.sel, max(len(bs) - 1, 0))
+        if not bs:
+            s.put(y + 7, 4, "None yet. Press a, then paste the line a backend's 'a' key copied.", curses.A_DIM)
+        for i, b in enumerate(bs):
+            yy = y + 7 + i
+            if yy >= y + h:
+                break
+            st = states.get(b["name"])
+            if st is None:
+                state, col = "proxy off", curses.A_DIM
+            elif st["state"] == "cooling":
+                m, sec = divmod(st["seconds_left"], 60)
+                state, col = f"{HALF} cooling {m}m{sec:02d}s", curses.color_pair(YELLOW)
+            elif px.get("current") == b["name"]:
+                state, col = f"{DOT} active", curses.color_pair(GREEN) | curses.A_BOLD
+            else:
+                state, col = f"{RING} ready", curses.color_pair(GREEN)
+            pr = n["probes"].get(b["url"])
+            if pr is None:
+                reach, rc = "checking", curses.A_DIM
+            elif pr[0] == 200:
+                reach, rc = "reachable", curses.A_DIM
+            elif pr[0] == 401:
+                reach, rc = "bad password", curses.color_pair(RED)
+            elif pr[0] is None:
+                reach, rc = CROSS + " unreachable", curses.color_pair(RED)
+            else:
+                reach, rc = f"HTTP {pr[0]}", curses.color_pair(RED)
+            pre = ARROW if i == s.sel else " "
+            s.row(yy, [(f"{pre} {i + 1} ", curses.A_BOLD if i == s.sel else 0), (f"{b['name']:<7}", curses.A_BOLD),
+                       (f"{state:<17}", col), (f"{reach:<15}", rc), (b["url"], curses.A_DIM)])
+
+    def draw_backend(s, y, h, w):
+        n = s.snap
+        if not n:
+            return s.put(y, 2, "loading...", curses.A_DIM)
+        cfg = n["cfg"]
+        s.row(y, [("OpenCode     ", curses.A_BOLD)] + s.status(
+            n["server_alive"], f"running  127.0.0.1:{cfg['server_port']}" + ("" if n["server_ok"] else "  (not answering yet)"),
+            warn=not n["server_ok"]))
+        if n["server_url"] and n["server_tunnel"]:
+            url = [(n["server_url"], curses.color_pair(CYAN))]
+        elif n["server_url"]:
+            url = [("tunnel is down - press R", curses.color_pair(RED))]
+        else:
+            url = [("-  (press s to start)", curses.A_DIM)]
+        s.row(y + 1, [("Public URL   ", curses.A_BOLD)] + url)
+        s.row(y + 2, [("Password     ", curses.A_BOLD), (cfg["server_password"] if s.reveal else mask(1), 0)])
+        s.put(y + 4, 2, "Share this backend with a proxy:", curses.A_BOLD)
+        s.put(y + 5, 4, "a  copies one line ('ocdough add URL PASSWORD'). Paste it into the proxy's Add prompt", curses.A_DIM)
+        s.put(y + 6, 4, "   (or into a shell on the proxy machine).", curses.A_DIM)
+        s.put(y + 8, 2, "Before this backend is useful, log OpenCode in to a provider (see `opencode auth`).", curses.A_DIM)
+        s.put(y + 9, 2, "Quick tunnels get a new URL whenever they restart; re-add the line then.", curses.A_DIM)
+
+    def draw_log(s, y, h, w):
+        try:
+            lines = open(CACHE + "/ocdough.log", errors="ignore").read().splitlines()
+        except OSError:
+            lines = []
+        if not lines:
+            return s.put(y, 2, "nothing logged yet", curses.A_DIM)
+        s.logoff = max(0, min(s.logoff, len(lines) - h))
+        end = len(lines) - s.logoff
+        for i, ln in enumerate(lines[max(end - h, 0):end]):
+            s.put(y + i, 1, ln, curses.color_pair(RED) if "fail" in ln or "error" in ln else 0)
+
+    # ---- keys
+    def key(s, ch):
+        if ch in ("q", "Q"):
+            s.running = False
+        elif ch in ("\t", curses.KEY_RIGHT):
+            s.tab = (s.tab + 1) % 3
+        elif ch in (curses.KEY_BTAB, curses.KEY_LEFT):
+            s.tab = (s.tab - 1) % 3
+        elif ch in ("1", "2", "3"):
+            s.tab = int(ch) - 1
+        elif ch == "v":
+            s.reveal = not s.reveal
+        elif s.tab == 0:
+            s.key_proxy(ch)
+        elif s.tab == 1:
+            s.key_backend(ch)
+        else:
+            s.key_log(ch)
+        s.wake.set()
+
+    def key_proxy(s, ch):
+        n = s.snap
+        if not n:
+            return
+        cfg, bs = n["cfg"], n["cfg"]["backends"]
+        if ch in (curses.KEY_UP, "k"):
+            s.sel = max(s.sel - 1, 0)
+        elif ch in (curses.KEY_DOWN, "j"):
+            s.sel = min(s.sel + 1, max(len(bs) - 1, 0))
+        elif ch == "s":
+            if n["proxy_alive"] or n["proxy_tunnel"]:
+                if s.confirm("Stop the proxy? T3 Code loses its connection until you start it again."):
+                    s.task("stopping proxy", lambda say: stop_proxy())
+            else:
+                s.task("starting proxy", start_proxy)
+        elif ch == "R":
+            s.task("new proxy tunnel", lambda say: (stop("proxy-tunnel", "cloudflared"), start_proxy(say)))
+        elif ch == "a":
+            s.add_flow()
+        elif ch == "d" and bs:
+            b = bs[s.sel]
+            if s.confirm(f"Remove backend '{b['name']}' ({b['url']})?"):
+                c = load_cfg()
+                c["backends"] = [x for x in c["backends"] if x["name"] != b["name"]]
+                save_cfg(c)
+                s.say(f"removed {b['name']}")
+        elif ch == "n":
+            r = ctl("next", "POST")
+            s.say("switched to the next backend" if r else "proxy is not running", 0 if r else 1)
+        elif ch == "x":
+            r = ctl("clear", "POST")
+            s.say("cooldowns cleared" if r else "proxy is not running", 0 if r else 1)
+        elif ch == "t":
+            s.task("T3 setup", s.t3_setup)
+        elif ch == "c":
+            if n["proxy_url"]:
+                s.copy(f"{n['proxy_url']}  {cfg['proxy_password']}", "Proxy URL + password",
+                       "Use these as the server URL and password of the T3 Code provider.")
+            else:
+                s.say("start the proxy first (s)", 1)
+        elif ch in ("[", "]") and len(bs) > 1:
+            j = s.sel - 1 if ch == "[" else s.sel + 1
+            if 0 <= j < len(bs):
+                c = load_cfg()
+                c["backends"][s.sel], c["backends"][j] = c["backends"][j], c["backends"][s.sel]
+                save_cfg(c)
+                s.sel = j
+
+    def key_backend(s, ch):
+        n = s.snap
+        if not n:
+            return
+        cfg = n["cfg"]
+        if ch == "s":
+            if n["server_alive"] or n["server_tunnel"]:
+                if s.confirm("Stop this backend? Proxies using it will move to their next backend."):
+                    s.task("stopping backend", lambda say: stop_server())
+            else:
+                s.task("starting backend", start_server)
+        elif ch == "R":
+            s.task("new backend tunnel", lambda say: (stop("server-tunnel", "cloudflared"), start_server(say)))
+        elif ch in ("a", "c"):
+            if not (n["server_url"] and n["server_tunnel"]):
+                return s.say("start the backend first (s)", 1)
+            if ch == "a":
+                s.copy(f"ocdough add {n['server_url']} {cfg['server_password']}", "Add this backend to a proxy",
+                       "Paste it into the proxy's Add prompt (key a), or into a shell on the proxy machine.")
+            else:
+                s.copy(f"{n['server_url']}  {cfg['server_password']}", "Backend URL + password")
+
+    def key_log(s, ch):
+        if ch in (curses.KEY_UP, "k"):
+            s.logoff += 1
+        elif ch in (curses.KEY_DOWN, "j"):
+            s.logoff = max(s.logoff - 1, 0)
+        elif ch == "g":
+            s.logoff = 10 ** 6
+        elif ch == "G":
+            s.logoff = 0
+
+    def add_flow(s):
+        text, lines = "", ["Paste the line a backend's 'a' key copied.", "(URL and password are both needed; paste them on separate lines if you like.)"]
+        while True:
+            line = s.ask("Add backend", lines)
+            if line is None:
+                return
+            text += " " + line
+            r = parse_backend(text)
+            if r and r[1]:
+                break
+            lines = ["Got the URL. Now paste the password." if r else "That does not look like a backend. Paste it again."]
+            if not r:
+                text = ""
+        try:
+            s.say(add_backend(r[0], r[1]))
+        except ValueError as e:
+            s.say(str(e), 1)
+
+    def t3_setup(s, say):
+        start_proxy(say)
+        c, url = load_cfg(), tunnel_url("proxy-tunnel")
+        if os.path.exists(T3_SETTINGS):
+            try:
+                t3_apply(url, c["proxy_password"])
+            except Exception as e:
+                raise RuntimeError(f"could not update {T3_SETTINGS}: {e} (nothing changed)")
+            log("T3 provider 'dough' updated")
+            s.todo.append(lambda: s.modal("T3 Code", [f"Provider 'dough' set in {T3_SETTINGS}.",
+                                                      "Backup saved next to it as settings.json.bak.", "",
+                                                      "Restart T3 Code if it is open."]))
+        else:
+            cmd = t3_command(url, c["proxy_password"])
+            s.todo.append(lambda: s.copy(cmd, "Run this where T3 Code is installed",
+                                         "T3 Code settings were not found on this machine."))
+
+    def run(s):
+        threading.Thread(target=s.poll, daemon=True).start()
+        threading.Thread(target=s.probe, daemon=True).start()
+        while s.running:
+            while s.todo:
+                s.todo.pop(0)()
+            s.draw()
+            try:
+                ch = s.scr.get_wch()
+            except curses.error:
+                continue
+            except KeyboardInterrupt:
+                break
+            if ch == curses.KEY_RESIZE:
+                continue
+            s.key(ch)
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["serve"]:
+        return serve()
+    if a[:1] == ["add"]:
+        r = parse_backend(" ".join(a[1:3])) if len(a) >= 3 else parse_backend(sys.stdin.read())
+        if not (r and r[1]):
+            sys.exit("usage: ocdough add URL PASSWORD [name]")
+        try:
+            return print(add_backend(r[0], r[1], a[3] if len(a) > 3 else None))
+        except ValueError as e:
+            sys.exit(str(e))
+    if a:
+        sys.exit(__doc__)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        sys.exit("ocdough needs a terminal")
+    load_cfg()
+    locale.setlocale(locale.LC_ALL, "")
+    os.environ.setdefault("ESCDELAY", "25")
+    curses.wrapper(lambda scr: App(scr).run())
+    print("ocdough closed. Anything you started keeps running; open ocdough again to manage it.")
+
+
+main()
