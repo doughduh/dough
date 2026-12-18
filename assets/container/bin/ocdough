@@ -636,7 +636,7 @@ UNI = "UTF" in (locale.getpreferredencoding() or "").upper() and not os.environ.
 DOT, RING, HALF, ARROW, CHECK = ("●", "○", "◐", "▸", "✓") if UNI else ("*", "o", "~", ">", "+")
 BOX = ("╭", "╮", "╰", "╯", "─", "│") if UNI else ("+", "+", "+", "+", "-", "|")
 # the Dough web terminal's palette as ANSI colours: 1 coral, 2 green, 3 amber, 6 teal, 8 grey, 9 light coral, 0 panel
-PAL = {"fg": -1, "acc": 1, "ok": 2, "warn": 3, "info": 6, "dim": 8, "bad": 9}
+PAL = {"fg": -1, "acc": 1, "ok": 2, "warn": 3, "info": 6, "dim": 4, "bad": 9}
 NAMES = list(PAL)
 HI = 41
 
@@ -896,7 +896,7 @@ class App:
                         "absent": ("not on this machine", "dim")}[n["t3"]]
             out.append(dict(kind="t3", parts=[(f"{'T3 Code':<9}", "fg", True), (txt, col, False)]))
         out.append(dict(kind=None, parts=[]))
-        out.append(dict(kind=None, parts=[("Backends the proxy uses", "dim", False)]))
+        out.append(dict(kind=None, parts=[("Backends", "dim", False)]))
         bs = cfg["backends"]
         px = n["proxy"] or {}
         states = {b["name"]: b for b in px.get("backends", [])}
@@ -922,7 +922,7 @@ class App:
             out.append(dict(kind="be", idx=i, parts=[(f"{b['name']:<5}", "fg", True), (f"{state:<15}", col, False),
                                                      (f"{prob:<{pw}}", "bad", False), (short(b["url"]), "dim", False)]))
         if not bs:
-            out.append(dict(kind=None, parts=[("none yet", "dim", False)]))
+            out.append(dict(kind=None, parts=[("none yet, add one below", "dim", False)]))
         out.append(dict(kind="add", parts=[("+ Add a backend", "acc", False)]))
         return out
 
@@ -961,10 +961,17 @@ class App:
         sel_rows = [r for r in rows if r["kind"]]
         s.sel = max(0, min(s.sel, len(sel_rows) - 1))
         body = max(sum(len(t) for t, _, _ in r["parts"]) for r in rows) + 3
-        W = min(max(body + 2, 46), w - 2)
+        W = min(max(body + 2, 46), w - 6)
         x0 = (w - W) // 2
-        y0 = max((h - (len(rows) + 5)) // 2, 0)
-        s.cput(y0, "ocdough", "acc", True)
+        fx, FW, fh = x0 - 2, W + 4, len(rows) + 4
+        y0 = max((h - (fh + 3)) // 2, 0)
+        D = s.A("dim")
+        s.put(y0, fx, BOX[0] + BOX[4] * (FW - 2) + BOX[1], D)
+        s.put(y0, fx + 2, " ocdough ", s.A("acc", False, True))
+        for yy in range(y0 + 1, y0 + fh - 1):
+            s.put(yy, fx, BOX[5], D)
+            s.put(yy, fx + FW - 1, BOX[5], D)
+        s.put(y0 + fh - 1, fx, BOX[2] + BOX[4] * (FW - 2) + BOX[3], D)
         y, si = y0 + 2, 0
         for r in rows:
             if r["kind"]:
@@ -977,10 +984,10 @@ class App:
                     x += len(t)
             y += 1
         if s.busy:
-            s.cput(y + 1, s.busy, "warn", True)
+            s.cput(y0 + fh, s.busy, "warn", True)
         elif s.msg[0] and time.time() - s.msg[1] < 8:
-            s.cput(y + 1, s.msg[0], "bad" if s.msg[2] else "ok")
-        s.cput(y + 2, s.hint(sel_rows[s.sel] if sel_rows else None), "dim")
+            s.cput(y0 + fh, s.msg[0], "bad" if s.msg[2] else "ok")
+        s.cput(y0 + fh + 2, s.hint(sel_rows[s.sel] if sel_rows else None), "dim")
 
     def draw_log(s, h, w):
         s.cput(0, "log", "acc", True)
