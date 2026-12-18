@@ -1269,33 +1269,37 @@ def status():
         print(f"  {b['name']:<5} {st:<13} {b['url']}")
 
 
-HELP = """ocdough: one OpenCode backend, one failover proxy, T3 Code on top.
+HELP = """ocdough: use OpenCode free tokens from other machines inside T3 Code.
 
-Set up this machine as a backend:
-  1. ocdough start backend       starts OpenCode and a tunnel
-  2. ocdough share               prints a line: ocdough add URL PASSWORD
-  3. run that line on the machine that runs the proxy
+Two kinds of machine:
+  main machine    where you work. Runs T3 Code and the proxy.
+  other machine   gives the free tokens. Runs OpenCode.
 
-Set up the proxy (the machine T3 Code talks to):
-  1. ocdough add URL PASSWORD    once per backend, from each share line
-  2. ocdough start proxy         starts the proxy and a tunnel
-  3. ocdough t3                  points T3 Code at the proxy, then restart T3 Code
-  no T3 Code here? ocdough url   prints the URL and password to paste in T3 Code
+On the other machine:
+  ocdough start backend
+  ocdough share              prints one line, copy all of it
 
-Day to day:
-  ocdough                        status of everything
-  ocdough next                   switch to the next backend now
-  ocdough clear                  clear cooldowns after a backend hit its limit
-  ocdough rm NAME                remove a backend
-  ocdough stop proxy|backend     stop one
-  ocdough log                    last 30 log lines when something breaks
-  ocdough tui                    full-screen version, q or ctrl+q quits
+On the main machine:
+  paste that line            adds the other machine
+  ocdough start proxy
+  ocdough t3                 then restart T3 Code
+  no T3 Code here? ocdough url prints what to paste into it
 
-Update (then q out of the tui, and restart a running proxy: ocdough stop proxy && ocdough start proxy):
+More other machines: do the first step on each one, paste each line on main.
+When one runs out of tokens the proxy switches to the next by itself.
+A backend that restarts gets a new address: run share again, paste on main.
+
+Check and fix:
+  ocdough                    status
+  ocdough log                what went wrong
+  ocdough next               switch machine now
+  ocdough clear              clear cooldowns
+  ocdough rm NAME            remove a machine
+  ocdough stop proxy|backend
+
+Update (on every machine, then restart a running proxy: ocdough stop proxy && ocdough start proxy):
   curl -fsSL https://raw.githubusercontent.com/doughduh/dough/main/assets/container/bin/ocdough -o ~/.local/bin/ocdough && chmod +x ~/.local/bin/ocdough
-
-Tunnel URLs change on every start. After restarting a backend, run ocdough share
-again and ocdough add the new line on the proxy machine."""
+"""
 
 
 def cli(a):
