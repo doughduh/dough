@@ -3,10 +3,10 @@
 
   ocdough                          show status
   ocdough start|stop backend|proxy
-  ocdough share                    print the line that adds this backend to a proxy
+  ocdough share                    show the line (c copies) that adds this backend to a proxy
   ocdough add URL PASSWORD [name]  add a backend to the proxy
   ocdough rm NAME                  remove a backend
-  ocdough url                      print the proxy URL and password for T3 Code
+  ocdough url                      show (c copies) the proxy URL and password for T3 Code
   ocdough t3                       point T3 Code at the proxy
   ocdough next | clear             next backend | clear cooldowns
   ocdough log                      last log lines
@@ -868,13 +868,7 @@ class App:
                 buf += ch
 
     def copy(s, text, title):
-        seq = "\x1b]52;c;" + b64(text) + "\x07"
-        if os.environ.get("TMUX"):
-            seq = "\x1bPtmux;\x1b" + seq.replace("\x1b", "\x1b\x1b") + "\x1b\\"
-        try:
-            os.write(1, seq.encode())
-        except OSError:
-            pass
+        osc52(text)
         s.modal("Copied", [title, "", text], "press any key   (select the text yourself if it did not copy)")
 
     # ---- the screen
@@ -1248,6 +1242,37 @@ class App:
             s.key(ch)
 
 
+def osc52(text):
+    seq = "\x1b]52;c;" + b64(text) + "\x07"
+    if os.environ.get("TMUX"):
+        seq = "\x1bPtmux;\x1b" + seq.replace("\x1b", "\x1b\x1b") + "\x1b\\"
+    try:
+        os.write(1, seq.encode())
+    except OSError:
+        pass
+
+
+def copy_screen(title, text):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return print(text)
+    print(f"\n  {title}\n\n  {text}\n\n  c copy   q quit\n", flush=True)
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    new = termios.tcgetattr(fd)
+    new[0] &= ~termios.IXON  # else the tty swallows ctrl+q
+    new[3] &= ~(termios.ECHO | termios.ICANON)
+    new[6][termios.VMIN], new[6][termios.VTIME] = 1, 0
+    try:
+        termios.tcsetattr(fd, termios.TCSADRAIN, new)
+        while (k := os.read(fd, 1).lower()) not in (b"q", b"\x11", b"\x1b", b""):
+            if k == b"c":
+                osc52(text)
+                print("\r\x1b[K  copied. empty paste? select the line with the mouse.", end="", flush=True)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        print()
+
+
 def status():
     c = load_cfg()
     px = ctl("status")
@@ -1277,13 +1302,13 @@ Two kinds of machine:
 
 On the other machine:
   ocdough start backend
-  ocdough share              prints one line, copy all of it
+  ocdough share              shows one line, press c to copy it
 
 On the main machine:
   paste that line            adds the other machine
   ocdough start proxy
   ocdough t3                 then restart T3 Code
-  no T3 Code here? ocdough url prints what to paste into it
+  no T3 Code here? ocdough url shows what to paste into it (c copies)
 
 More other machines: do the first step on each one, paste each line on main.
 When one runs out of tokens the proxy switches to the next by itself.
@@ -1316,12 +1341,12 @@ def cli(a):
         u = tunnel_url("server-tunnel")
         if not (u and alive("server-tunnel", "cloudflared")):
             sys.exit("backend is off. run: ocdough start backend")
-        return print(f"ocdough add {u} {c['server_password']}")
+        return copy_screen("Paste this on the main machine", f"ocdough add {u} {c['server_password']}")
     if cmd == "url":
         u = tunnel_url("proxy-tunnel")
         if not (u and alive("proxy-tunnel", "cloudflared")):
             sys.exit("proxy is off. run: ocdough start proxy")
-        return print(f"{u}  {c['proxy_password']}")
+        return copy_screen("URL and password for T3 Code", f"{u}  {c['proxy_password']}")
     if cmd == "rm" and who:
         if who not in [b["name"] for b in c["backends"]]:
             sys.exit(f"no backend '{who}'")
