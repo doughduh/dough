@@ -73,8 +73,8 @@ COPY --from=rust --chown=norith:norith /home/norith /home/norith
 COPY --from=node --chown=norith:norith /home/norith /home/norith
 COPY --from=native --chown=norith:norith /home/norith /home/norith
 
-RUN curl -fsSL https://raw.githubusercontent.com/doughduh/dough/main/assets/container/bin/oclink \
-    -o /home/norith/.local/bin/oclink && chmod +x /home/norith/.local/bin/oclink
+RUN curl -fsSL https://raw.githubusercontent.com/doughduh/dough/main/assets/container/bin/ocdough \
+    -o /home/norith/.local/bin/ocdough && chmod +x /home/norith/.local/bin/ocdough
 
 RUN mkdir -p /home/norith/.config/fish && \
     cat >> /home/norith/.config/fish/config.fish <<'FISHEOF'
