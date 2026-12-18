@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""ocdough - run an OpenCode backend and/or a failover proxy for T3 Code, from one TUI.
+"""ocdough - run an OpenCode backend and/or a failover proxy for T3 Code.
 
-  ocdough                          open the TUI
-  ocdough add URL PASSWORD [name]  add a backend to the proxy without opening the TUI
+  ocdough                          show status
+  ocdough start|stop backend|proxy
+  ocdough share                    print the line that adds this backend to a proxy
+  ocdough add URL PASSWORD [name]  add a backend to the proxy
+  ocdough rm NAME                  remove a backend
+  ocdough url                      print the proxy URL and password for T3 Code
+  ocdough t3                       point T3 Code at the proxy
+  ocdough next | clear             next backend | clear cooldowns
+  ocdough log                      last log lines
+  ocdough tui                      full-screen version
+  ocdough help                     step by step guide
 """
 import base64, curses, http.client, http.server, json, locale, os, re, secrets, shutil, signal
 import subprocess, sys, termios, textwrap, threading, time, urllib.error, urllib.parse, urllib.request
@@ -810,7 +819,7 @@ class App:
 
     def modal(s, title, body, hint="press any key"):
         while True:
-            s.draw()
+            s.draw(False)
             s.box(title, body, hint)
             try:
                 s.scr.get_wch()
@@ -821,7 +830,7 @@ class App:
     def menu(s, title, items, body=()):
         i = 0
         while True:
-            s.draw()
+            s.draw(False)
             s.box(title, list(body), "enter select    esc back", [x[0] for x in items], i)
             try:
                 ch = s.scr.get_wch()
@@ -843,7 +852,7 @@ class App:
     def ask(s, title, lines):
         buf = ""
         while True:
-            s.draw()
+            s.draw(False)
             s.box(title, lines + ["", "> " + buf + "_"], "enter ok    esc cancel")
             try:
                 ch = s.scr.get_wch()
@@ -935,7 +944,7 @@ class App:
             what = {"svc": "options" if r.get("up") else "start", "t3": "set up", "be": "options", "add": "add"}[r["kind"]]
         return (f"enter {what}    " if what else "") + ("↑↓" if UNI else "up/down") + " move    l log    q quit"
 
-    def draw(s):
+    def draw(s, flush=True):
         scr = s.scr
         scr.erase()
         h, w = scr.getmaxyx()
@@ -946,7 +955,8 @@ class App:
         else:
             s.draw_main(h, w)
         s.dump()
-        scr.refresh()
+        if flush:
+            scr.refresh()
 
     def draw_row(s, y, x0, W, parts, sel):
         if sel:
@@ -1238,6 +1248,100 @@ class App:
             s.key(ch)
 
 
+def status():
+    c = load_cfg()
+    px = ctl("status")
+    su = alive("server", "opencode") and alive("server-tunnel", "cloudflared") and tunnel_url("server-tunnel")
+    pu = px is not None and alive("proxy-tunnel", "cloudflared") and tunnel_url("proxy-tunnel")
+    print(f"backend  {su or 'off'}")
+    print(f"proxy    {pu or ('no tunnel' if px else 'off')}")
+    if pu:
+        print("t3       " + t3_state(c, pu))
+    bs = px["backends"] if px else [dict(b, state="") for b in c["backends"]]
+    if bs:
+        print()
+    for b in bs:
+        st = b["state"]
+        if st == "cooling":
+            st = "cooling %d:%02d" % divmod(b["seconds_left"], 60)
+        elif px and px.get("current") == b["name"]:
+            st = "active"
+        print(f"  {b['name']:<5} {st:<13} {b['url']}")
+
+
+HELP = """ocdough: one OpenCode backend, one failover proxy, T3 Code on top.
+
+Set up this machine as a backend:
+  1. ocdough start backend       starts OpenCode and a tunnel
+  2. ocdough share               prints a line: ocdough add URL PASSWORD
+  3. run that line on the machine that runs the proxy
+
+Set up the proxy (the machine T3 Code talks to):
+  1. ocdough add URL PASSWORD    once per backend, from each share line
+  2. ocdough start proxy         starts the proxy and a tunnel
+  3. ocdough t3                  points T3 Code at the proxy, then restart T3 Code
+  no T3 Code here? ocdough url   prints the URL and password to paste in T3 Code
+
+Day to day:
+  ocdough                        status of everything
+  ocdough next                   switch to the next backend now
+  ocdough clear                  clear cooldowns after a backend hit its limit
+  ocdough rm NAME                remove a backend
+  ocdough stop proxy|backend     stop one
+  ocdough log                    last 30 log lines when something breaks
+  ocdough tui                    full-screen version, q or ctrl+q quits
+
+Update (then q out of the tui, and restart a running proxy: ocdough stop proxy && ocdough start proxy):
+  curl -fsSL https://raw.githubusercontent.com/doughduh/dough/main/assets/container/bin/ocdough -o ~/.local/bin/ocdough && chmod +x ~/.local/bin/ocdough
+
+Tunnel URLs change on every start. After restarting a backend, run ocdough share
+again and ocdough add the new line on the proxy machine."""
+
+
+def cli(a):
+    cmd, who = a[0], (a[1] if len(a) > 1 else "")
+    say = lambda t: print(t, flush=True)
+    c = load_cfg()
+    if cmd in ("help", "-h", "--help"):
+        return print(HELP)
+    if cmd in ("start", "stop") and who in ("backend", "proxy"):
+        f = {("start", "backend"): start_server, ("start", "proxy"): start_proxy}.get((cmd, who))
+        f(say) if f else (stop_server() if who == "backend" else stop_proxy())
+        return status()
+    if cmd == "share":
+        u = tunnel_url("server-tunnel")
+        if not (u and alive("server-tunnel", "cloudflared")):
+            sys.exit("backend is off. run: ocdough start backend")
+        return print(f"ocdough add {u} {c['server_password']}")
+    if cmd == "url":
+        u = tunnel_url("proxy-tunnel")
+        if not (u and alive("proxy-tunnel", "cloudflared")):
+            sys.exit("proxy is off. run: ocdough start proxy")
+        return print(f"{u}  {c['proxy_password']}")
+    if cmd == "rm" and who:
+        if who not in [b["name"] for b in c["backends"]]:
+            sys.exit(f"no backend '{who}'")
+        c["backends"] = [b for b in c["backends"] if b["name"] != who]
+        save_cfg(c)
+        return print(f"removed {who}")
+    if cmd in ("next", "clear"):
+        return status() if ctl(cmd, "POST") else sys.exit("proxy is off")
+    if cmd == "t3":
+        start_proxy(say)
+        u = tunnel_url("proxy-tunnel")
+        if not os.path.exists(T3_SETTINGS):
+            return print("T3 Code settings not found here. Run where T3 Code is installed:\n" + t3_command(u, c["proxy_password"]))
+        t3_apply(u, c["proxy_password"])
+        log("T3 provider 'dough' updated")
+        return print("T3 provider 'dough' updated. Restart T3 Code if it is open.")
+    if cmd == "log":
+        try:
+            return print("\n".join(open(CACHE + "/ocdough.log", errors="ignore").read().splitlines()[-30:]))
+        except OSError:
+            return print("nothing logged yet")
+    sys.exit(__doc__)
+
+
 def main():
     a = sys.argv[1:]
     if a[:1] == ["serve"]:
@@ -1250,8 +1354,13 @@ def main():
             return print(add_backend(r[0], r[1], a[3] if len(a) > 3 else None))
         except ValueError as e:
             sys.exit(str(e))
-    if a:
-        sys.exit(__doc__)
+    if not a or a == ["status"]:
+        return status()
+    if a != ["tui"]:
+        try:
+            return cli(a)
+        except RuntimeError as e:
+            sys.exit(str(e))
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         sys.exit("ocdough needs a terminal")
     load_cfg()
