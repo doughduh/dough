@@ -10,6 +10,7 @@
   ocdough url                      show (c copies) the proxy URL and password for T3 Code
   ocdough t3                       point T3 Code at the proxy
   ocdough next | clear             next backend | clear cooldowns
+  ocdough use NAME|NUMBER          switch to that backend now (ocdough 2 works too)
   ocdough log                      last log lines
   ocdough tui                      full-screen version
   ocdough help                     step by step guide
@@ -598,6 +599,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             first = order(cfg)[:1]
             if first:
                 cool(first[0]["name"], cfg["cooldown"], "manual next")
+            return self.reply(200, pstate(cfg))
+        if p.startswith("use/"):
+            name = urllib.parse.unquote(p[4:])
+            if name not in [b["name"] for b in cfg["backends"]]:
+                return self.reply(404, {"error": "no such backend"})
+            with P_LOCK:
+                COOL.pop(name, None)
+            mark_good(name)
+            save_state()
             return self.reply(200, pstate(cfg))
         if p == "clear":
             with P_LOCK:
@@ -1329,13 +1339,13 @@ def status():
     bs = px["backends"] if px else [dict(b, state="") for b in c["backends"]]
     if bs:
         print()
-    for b in bs:
+    for n, b in enumerate(bs, 1):
         st = b["state"]
         if st == "cooling":
             st = "cooling %d:%02d" % divmod(b["seconds_left"], 60)
         elif px and px.get("current") == b["name"]:
             st = "active"
-        print(f"  {b['name']:<5} {st:<13} {b['url']}")
+        print(f"  {n} {b['name']:<5} {st:<13} {b['url']}")
 
 
 HELP = """Two kinds of machine:
@@ -1363,6 +1373,7 @@ Check and fix:
   ocdough                    status
   ocdough log                what went wrong
   ocdough next               switch machine now
+  ocdough use NAME|NUMBER    pick one, ocdough 2 is the same
   ocdough clear              clear cooldowns
   ocdough rm NAME            remove a machine
   ocdough stop proxy|backend
@@ -1395,6 +1406,13 @@ def cli(a):
         c["backends"] = [b for b in c["backends"] if b["name"] != who]
         save_cfg(c)
         return print(f"removed {who}")
+    if cmd == "use" and who:
+        names = [b["name"] for b in c["backends"]]
+        if who.isdigit() and 0 < int(who) <= len(names):
+            who = names[int(who) - 1]
+        if who not in names:
+            sys.exit(f"no backend '{who}'")
+        return status() if ctl("use/" + urllib.parse.quote(who), "POST") else sys.exit("proxy is off")
     if cmd in ("next", "clear"):
         return status() if ctl(cmd, "POST") else sys.exit("proxy is off")
     if cmd == "t3":
@@ -1427,6 +1445,8 @@ def main():
             sys.exit(str(e))
     if not a or a == ["status"]:
         return status()
+    if a[:1] and a[0].isdigit():
+        a = ["use", a[0]]
     if a != ["tui"]:
         try:
             return cli(a)
