@@ -635,6 +635,10 @@ def serve():
 
 
 # ---------------------------------------------------------------- T3 Code
+def local_url(cfg):
+    return f"http://127.0.0.1:{cfg['proxy_port']}"
+
+
 def t3_state(cfg, url):
     if not os.path.exists(T3_SETTINGS):
         return "absent"
@@ -644,7 +648,9 @@ def t3_state(cfg, url):
         return "broken"
     if not i:
         return "noprovider"
-    ok = url and i.get("serverUrl") == url and i.get("serverPassword") == cfg["proxy_password"]
+    want = local_url(cfg) if t3_here() else url
+    c = i.get("config", {})
+    ok = want and want in (i.get("serverUrl"), c.get("serverUrl"))  # T3 moves the password into its own secret store
     return "sync" if ok else "stale"
 
 
@@ -1252,7 +1258,7 @@ class App:
         c, url = load_cfg(), tunnel_url("proxy-tunnel")
         if t3_here():
             try:
-                t3_apply(url, c["proxy_password"])
+                t3_apply(local_url(c), c["proxy_password"])
             except Exception as e:
                 raise RuntimeError(f"could not update {T3_SETTINGS}: {e} (nothing changed)")
             log("T3 provider 'dough' updated")
@@ -1396,7 +1402,7 @@ def cli(a):
         u = tunnel_url("proxy-tunnel")
         if not t3_here():
             return print("T3 Code not found here. Run where T3 Code is installed:\n" + t3_command(u, c["proxy_password"]))
-        t3_apply(u, c["proxy_password"])
+        t3_apply(local_url(c), c["proxy_password"])
         log("T3 provider 'dough' updated")
         return print("T3 provider 'dough' updated. Restart T3 Code if it is open.")
     if cmd == "log":
