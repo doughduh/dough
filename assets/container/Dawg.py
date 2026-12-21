@@ -37,6 +37,7 @@ RUN mkdir -p /etc/chromium/policies/managed && \
     > /etc/chromium/policies/managed/dough.json
 
 RUN archlinux-java set java-25-openjdk
+RUN ln -sf /usr/share/zoneinfo/Asia/Kathmandu /etc/localtime
 
 ARG HOST_UID=1000
 RUN useradd -m -u "$HOST_UID" -G wheel -s /usr/bin/fish norith && \
