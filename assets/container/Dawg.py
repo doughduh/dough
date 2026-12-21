@@ -141,6 +141,9 @@ RUN mkdir -p /home/norith/.local/bin \
 RUN curl -fsSL https://github.com/mindstorm38/portablemc/releases/download/v5.0.6/portablemc-5.0.6-linux-x86_64-gnu.tar.gz \
     | tar xz -C /home/norith/.local/bin --strip-components=1 portablemc-5.0.6-linux-x86_64-gnu/portablemc
 
+RUN curl -fsSL https://github.com/norithh/rib/releases/latest/download/rib -o /home/norith/.local/bin/rib \
+    && chmod +x /home/norith/.local/bin/rib
+
 RUN mkdir -p /home/norith/dev
 WORKDIR /home/norith/dev
 
@@ -150,7 +153,6 @@ CMD ["sleep", "infinity"]
 GIT_SETUP = r'''      mkdir -p ~/.config/git/hooks && cp ~/.local/bin/commit-msg ~/.config/git/hooks/commit-msg
       chmod +x ~/.config/git/hooks/commit-msg
       git config --global core.hooksPath ~/.config/git/hooks
-      [ -x ~/.local/bin/rib ] || { GH_TOKEN="$(gh auth token -u norithh 2>/dev/null)" gh release download -R norithh/rib -p rib -D ~/.local/bin && chmod +x ~/.local/bin/rib; } || echo "rib not installed"
       i="$(gh api user --jq "[.id,.login,(.name // .login)]|@tsv" 2>/dev/null)"
       [ -n "$i" ] || exit 0
       IFS="	" read -r id login name <<<"$i"
