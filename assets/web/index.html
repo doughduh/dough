@@ -343,11 +343,22 @@ async function syncRun() {
 }
 setInterval(() => { if (!$('app').hidden) paintRun(); }, 1000);
 setInterval(() => { if (!$('app').hidden && !stopping) syncRun(); }, 60000);
+const icon = document.querySelector('link[rel=icon]');
+const plainIcon = icon.getAttribute('href');
+const badgeIcon = plainIcon.replace('%3C/svg%3E', "%3Ccircle cx='12' cy='12' r='4' fill='%2322c55e'/%3E%3C/svg%3E");
+const seen = new Set();
+function paintBadge(list) {
+  if (!document.hidden) seen.add(active);
+  const href = list.some((m) => m.done && !seen.has(m.id)) ? badgeIcon : plainIcon;
+  if (icon.getAttribute('href') !== href) icon.setAttribute('href', href);
+}
+
 async function syncTabs() {
   if ($('app').hidden || !tabs.size) return;
   const before = [...tabs.keys()];
   const list = await api('/api/tabs').then((r) => r.tabs).catch(() => null);
   if (!list) return;
+  paintBadge(list);
   for (const id of before) if (!list.some((m) => m.id === id)) dropTab(id);
   for (const m of list) { await addTab(m); const t = tabs.get(m.id); if (t) t.num = m.num; }
   const t = tabs.get(active);

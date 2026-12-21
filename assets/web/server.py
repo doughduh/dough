@@ -160,6 +160,8 @@ class Session:
         self.scrollback = bytearray()
         self.pending = bytearray()
         self.writer_on = False
+        self.done = False
+        self.used = False
 
     @property
     def alive(self) -> bool:
@@ -196,6 +198,8 @@ class Session:
         if b"\x1b[c" in data or b"\x1b[0c" in data:
             self.write(b"\x1b[?62;22c")
         self.scrollback += data
+        if b"\x1b]777;done\x07" in data:
+            self.done = True
         if len(self.scrollback) > SCROLLBACK * 2:
             del self.scrollback[: len(self.scrollback) - SCROLLBACK]
         for c in list(self.clients):
@@ -297,7 +301,7 @@ def new_session(name: str = "dev", cmd: str = "", rest: str = "") -> tuple[str, 
 
 
 def tab_json(sid: str, s: Session) -> dict:
-    return {"id": sid, "num": list(SESSIONS).index(sid) + 1, "name": s.name, "alive": s.alive}
+    return {"id": sid, "num": list(SESSIONS).index(sid) + 1, "name": s.name, "alive": s.alive, "done": s.done}
 
 
 async def index(request: web.Request) -> web.Response:
@@ -382,9 +386,13 @@ async def job_create(request: web.Request) -> web.Response:
     if not cmd:
         return web.Response(status=400)
     if len(SESSIONS) >= MAX_TABS:
+        old = next((i for i, s in SESSIONS.items() if s.done and not s.used), None)
+        if old:
+            SESSIONS.pop(old).shutdown()
+    if len(SESSIONS) >= MAX_TABS:
         return web.Response(status=429, text=f"max {MAX_TABS} tabs")
     cwd = cwd if cwd.startswith("/") else mcp.WORKDIR
-    inner = f"printf '\\033[2m$ %s\\033[0m\\n' {shlex.quote(cmd)}; bash -c {shlex.quote(cmd)}; exec fish"
+    inner = f"printf '\\033[2m$ %s\\033[0m\\n' {shlex.quote(cmd)}; bash -c {shlex.quote(cmd)}; printf '\\033]777;done\\007'; exec fish"
     shell = (f"docker exec -it -u {mcp.USER} -w {shlex.quote(cwd)} -e DOUGH_MCP -e COLORTERM=truecolor "
              f"-e SHELL=/usr/bin/fish {mcp.CONTAINER}")
     sid, s = new_session(cmd[:24], f"{shell} bash -c {shlex.quote(inner)}", f"{shell} fish")
@@ -507,6 +515,7 @@ async def ws_handler(request: web.Request) -> web.StreamResponse:
     try:
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
+                session.used |= session.done and b"\r" in msg.data
                 session.write(msg.data)
             elif msg.type == WSMsgType.TEXT:
                 try:

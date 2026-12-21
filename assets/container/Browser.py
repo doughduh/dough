@@ -43,6 +43,8 @@ def spawn(args, log, env=None):
 def start(url=None):
     url = url or START
     if alive("selkies"):
+        if shutil.which("rib") and not alive("rib"):
+            spawn(["rib"], "rib.log", session())
         if alive("chromium") and url == START:
             return print(f"already running (:{PORT}/{SUBFOLDER}/)")
         spawn(["chromium", url], "chromium.log", session())
@@ -50,7 +52,7 @@ def start(url=None):
 
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG") if k in os.environ}
     env["SELKIES_WAYLAND"] = "true"
-    spawn(["selkies", "session", "--wayland-session", shlex.join(["sh", "-c", 'chromium "$1"; exec sleep infinity', "sh", url]),
+    spawn(["selkies", "session", "--wayland-session", shlex.join(["sh", "-c", 'rib & chromium "$1"; exec sleep infinity', "sh", url]),
            "--port", str(PORT), "--addr", ADDR, f"--subfolder={SUBFOLDER}",
            "--enable-basic-auth=false", "--allowed-origins=*", "--wm=true",
            "--framerate=30,8-60", "--video-crf=22,5-40", "--video-bitrate=12000,500-30000",
@@ -63,7 +65,7 @@ def start(url=None):
 
 
 def stop():
-    for name in ("selkies", "chromium"):
+    for name in ("selkies", "chromium", "rib"):
         subprocess.run(["pkill", "-x", name])
     time.sleep(1)
     print("stopped")
