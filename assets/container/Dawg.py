@@ -150,6 +150,7 @@ CMD ["sleep", "infinity"]
 GIT_SETUP = r'''      mkdir -p ~/.config/git/hooks && cp ~/.local/bin/commit-msg ~/.config/git/hooks/commit-msg
       chmod +x ~/.config/git/hooks/commit-msg
       git config --global core.hooksPath ~/.config/git/hooks
+      [ -x ~/.local/bin/rib ] || { GH_TOKEN="$(gh auth token -u norithh 2>/dev/null)" gh release download -R norithh/rib -p rib -D ~/.local/bin && chmod +x ~/.local/bin/rib; } || echo "rib not installed"
       i="$(gh api user --jq "[.id,.login,(.name // .login)]|@tsv" 2>/dev/null)"
       [ -n "$i" ] || exit 0
       IFS="	" read -r id login name <<<"$i"
