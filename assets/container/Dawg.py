@@ -22,7 +22,7 @@ RUN pacman -Syu --noconfirm && \
     pacman -S --noconfirm base-devel git gcc python fish nushell eza sudo curl github-cli ouch zip \
         nodejs npm \
         jdk21-openjdk jdk25-openjdk \
-        grim chromium mesa libglvnd wl-clipboard ttf-dejavu \
+        grim chromium mesa libglvnd wl-clipboard ttf-dejavu ttf-jetbrains-mono-nerd \
         libxkbcommon-x11 libxcb \
         procps-ng croc  chafa ripgrep fd \
         zig clang unzip p7zip unrar xz bzip2 zstd lz4 libarchive && \
