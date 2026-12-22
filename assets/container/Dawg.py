@@ -3,10 +3,10 @@
 
   Dawg.py             start (or resume) the container and attach
   Dawg.py --reset     delete the container (files outside ~/dev are lost), then start fresh
-  Dawg.py --rebuild   delete the container AND the image, then rebuild everything (--purge)
+  Dawg.py --purge     pull the repo, delete the container and image (and ~/dev on a runner), rebuild
   Dawg.py --prebuild  build the image and start the container, but don't attach
 """
-import fcntl, os, subprocess, sys, tempfile
+import fcntl, json, os, shutil, subprocess, sys, tempfile, urllib.request
 from pathlib import Path
 
 IMAGE = CONTAINER = "norithh"
@@ -20,16 +20,16 @@ DOCKERFILE = r"""FROM archlinux:latest AS base
 
 RUN pacman -Syu --noconfirm && \
     pacman -S --noconfirm base-devel git gcc python fish nushell eza sudo curl github-cli ouch zip \
-        nodejs npm \
+        nodejs npm bun xdg-desktop-portal \
         jdk21-openjdk jdk25-openjdk \
         grim chromium mesa libglvnd wl-clipboard ttf-dejavu ttf-jetbrains-mono-nerd sway wtype \
         libxkbcommon-x11 libxcb \
         procps-ng croc  chafa ripgrep fd \
-        zig clang unzip p7zip unrar xz bzip2 zstd lz4 libarchive && \
+        zig clang unzip p7zip unrar xz bzip2 zstd lz4 libarchive zed vulkan-swrast && \
     pacman -Scc --noconfirm
 
 RUN mkdir -p /opt/selkies && \
-    curl -fsSL https://github.com/selkies-project/selkies/releases/download/2.3.0/selkies-2.3.0-x86_64-linux-gnu.tar.gz \
+    curl -fsSL https://github.com/selkies-project/selkies/releases/download/2.3.1/selkies-2.3.1-x86_64-linux-gnu.tar.gz \
     | tar -xz -C /opt/selkies --strip-components=1
 
 RUN mkdir -p /etc/chromium/policies/managed && \
@@ -37,6 +37,7 @@ RUN mkdir -p /etc/chromium/policies/managed && \
     > /etc/chromium/policies/managed/dough.json
 
 RUN archlinux-java set java-25-openjdk
+ENV ZED_ALLOW_EMULATED_GPU=1
 RUN ln -sf /usr/share/zoneinfo/Asia/Kathmandu /etc/localtime
 
 ARG HOST_UID=1000
@@ -144,7 +145,11 @@ RUN curl -fsSL https://github.com/mindstorm38/portablemc/releases/download/v5.0.
 RUN curl -fsSL https://github.com/norithh/rib/releases/latest/download/rib -o /home/norith/.local/bin/rib \
     && chmod +x /home/norith/.local/bin/rib
 
-RUN mkdir -p /home/norith/dev
+RUN curl -fsSL https://github.com/yappologistic/Maia/releases/latest/download/maia-linux-x86_64 -o /tmp/maia \
+    && chmod +x /tmp/maia && /tmp/maia --install && rm /tmp/maia \
+    && /home/norith/.local/bin/maia --set-default && /home/norith/.local/bin/maia --set-picker
+
+RUN mkdir -p /home/norith/dev /home/norith/Downloads
 WORKDIR /home/norith/dev
 
 CMD ["sleep", "infinity"]
@@ -199,6 +204,41 @@ def build_image():
     uid = os.getuid() or 1000
     docker("build", "-t", IMAGE, "--build-arg", f"HOST_UID={uid}", "-",
            quiet=False, input=DOCKERFILE.encode(), check=True)
+    if os.environ.get("GITHUB_ACTIONS"):
+        docker("builder", "prune", "-af")
+
+
+KILO_MERGE = """
+import json, os, sys
+p = os.path.expanduser("~/.config/opencode/opencode.json")
+try:
+    c = json.load(open(p))
+    c["provider"]["kilo-free"]["models"] = json.loads(sys.argv[1])
+except (OSError, ValueError, KeyError):
+    sys.exit()
+json.dump(c, open(p, "w"), indent=2)
+"""
+
+
+def refresh_kilo():
+    req = urllib.request.Request("https://api.kilo.ai/api/gateway/models", headers={"User-Agent": "dough"})
+    models = {}
+    try:
+        for m in json.load(urllib.request.urlopen(req, timeout=10))["data"]:
+            if not m["id"].endswith(":free") and m["id"] != "kilo-auto/free":
+                continue
+            inputs = (m.get("architecture") or {}).get("input_modalities") or ["text"]
+            e = {"name": m.get("name", m["id"]), "attachment": "image" in inputs,
+                 "modalities": {"input": [i for i in inputs if i in ("text", "image", "pdf", "audio", "video")], "output": ["text"]},
+                 "tool_call": "tools" in (m.get("supported_parameters") or [])}
+            if m.get("context_length"):
+                out = (m.get("top_provider") or {}).get("max_completion_tokens") or 8192
+                e["limit"] = {"context": m["context_length"], "output": out}
+            models[m["id"]] = e
+    except (OSError, ValueError, KeyError):
+        return
+    if models:
+        inside("python3", "-c", KILO_MERGE, json.dumps(models))
 
 
 def ensure_container():
@@ -228,6 +268,12 @@ def ensure_container():
         login()
         inside("bash", "-c", GIT_SETUP)
         inside("bash", "-c", 'printf %s "$1" > ~/.config/chromium-flags.conf', "_", CHROMIUM_FLAGS)
+        inside("bash", "-c", 'mkdir -p ~/.config/maia && printf %s "$1" > ~/.config/maia/config.json', "_",
+               (HERE / "maia.json").read_text())
+        for name, path in (("opencode.json", "~/.config/opencode/opencode.json"), ("t3.json", "~/.t3/userdata/settings.json")):
+            inside("bash", "-c", f'[ -e {path} ] || {{ mkdir -p "$(dirname {path})" && printf %s "$1" > {path}; }}', "_",
+                   (HERE / name).read_text())
+        refresh_kilo()
 
 
 
@@ -245,15 +291,23 @@ def attach():
 
 def main():
     option = sys.argv[1] if len(sys.argv) > 1 else ""
-    option = "--rebuild" if option == "--purge" else option
     if option in ("-h", "--help"):
         return print(__doc__)
-    if option not in ("", "--reset", "--rebuild", "--prebuild"):
+    if option not in ("", "--reset", "--purge", "--prebuild"):
         sys.exit(f"Unknown option: {option} (try --help)")
-    if option in ("--reset", "--rebuild"):
+    if option == "--purge" and not os.environ.get("DOUGH_PULLED"):
+        for args in (["fetch", "-q"], ["reset", "-q", "--keep", "@{u}"]):
+            subprocess.run(["git", "-C", str(HERE), *args], check=True)
+        os.environ["DOUGH_PULLED"] = "1"
+        os.execv(sys.executable, [sys.executable, __file__, "--purge"])
+    if option in ("--reset", "--purge"):
         docker("rm", "-f", CONTAINER)
-    if option == "--rebuild":
+    if option == "--purge":
         docker("rmi", "-f", IMAGE)
+        # runner only, ~/dev elsewhere holds real projects
+        if os.environ.get("GITHUB_ACTIONS"):
+            for f in (Path.home() / "dev").glob("*"):
+                shutil.rmtree(f) if f.is_dir() and not f.is_symlink() else f.unlink()
 
     if not inside("test", "-f", READY):
         ensure_container()

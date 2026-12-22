@@ -400,6 +400,19 @@ async def job_create(request: web.Request) -> web.Response:
     return web.Response(text=str(len(SESSIONS)))
 
 
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r")
+
+
+async def job_out(request: web.Request) -> web.Response:
+    if not hmac.compare_digest(request.headers.get("X-Dough-Token", ""), mcp.token(PASSWORD)):
+        return web.Response(status=401)
+    tabs = list(SESSIONS.values())
+    n = int(request.match_info["n"])
+    if not 1 <= n <= len(tabs):
+        return web.Response(status=404)
+    return web.Response(text=ANSI.sub("", tabs[n - 1].scrollback.decode(errors="replace")))
+
+
 async def tabs_close(request: web.Request) -> web.Response:
     if not is_authed(request):
         return web.Response(status=401)
@@ -651,6 +664,7 @@ def make_app() -> web.Application:
     app.router.add_get("/api/status", build_status)
     app.router.add_get("/api/run", run_info)
     app.router.add_post("/api/job", job_create)
+    app.router.add_get(r"/api/job/{n:\d+}", job_out)
     app.router.add_post("/api/stop", run_stop)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/display", display_root)
@@ -658,7 +672,7 @@ def make_app() -> web.Application:
     app.router.add_static("/wterm", DIST)
     FONTS.mkdir(exist_ok=True)
     app.router.add_static("/fonts", FONTS)
-    app.add_routes(mcp.routes(PASSWORD))
+    app.add_routes(mcp.routes(PASSWORD, is_authed))
     app.on_cleanup.append(on_cleanup)
     return app
 

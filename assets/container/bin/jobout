@@ -1,0 +1,4 @@
+#!/bin/sh
+[ $# -ge 1 ] || { echo "usage: jobout N [LINES]" >&2; exit 1; }
+base=${DOUGH_MCP%/mcp/*}
+curl -fsS "$base/api/job/$1" -H "X-Dough-Token: ${DOUGH_MCP##*/mcp/}" | tail -n "${2:-60}"

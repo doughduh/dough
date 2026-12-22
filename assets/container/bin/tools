@@ -7,9 +7,11 @@ gl 'GLOB' [dir]   find files (100 max)
 rg PATTERN [path] search (ripgrep)
 handoff [add T]   resume notes, uncommitted work, last commands
 get PATH          text, or a download link for binaries/folders
+put               upload link for files/folders from your device
 put FILE <<'X'    stdin becomes the file (same as wr)
 wayland-browser start|shot   desktop at /display
 minecraft [args]  run the game on it (demo by default)
 selkiesrun APP    run an app on the desktop (e.g. selkiesrun thunar)
+jobout N [LINES]  last LINES (default 60) of tab N
 Max 90s per call: for long jobs use `job CMD` (runs in a new web terminal tab, prints its link).
 Success prints "." Long output is cut; the full log is in /tmp/out/.""")

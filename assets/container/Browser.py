@@ -52,7 +52,7 @@ def start(url=None):
 
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG") if k in os.environ}
     env["SELKIES_WAYLAND"] = "true"
-    spawn(["selkies", "session", "--wayland-session", shlex.join(["sh", "-c", 'rib & chromium "$1"; exec sleep infinity', "sh", url]),
+    spawn(["selkies", "session", "--wayland-session", shlex.join(["sh", "-c", '/usr/lib/xdg-desktop-portal -r & rib & chromium "$1"; exec sleep infinity', "sh", url]),
            "--port", str(PORT), "--addr", ADDR, f"--subfolder={SUBFOLDER}",
            "--enable-basic-auth=false", "--allowed-origins=*", "--wm=true",
            "--framerate=30,8-60", "--video-crf=22,5-40", "--video-bitrate=12000,500-30000",

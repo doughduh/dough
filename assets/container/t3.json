@@ -1,0 +1,5 @@
+{
+  "defaultModelSelection": {"instanceId": "opencode", "model": "kilo-free/kilo-auto/free"},
+  "textGenerationModelSelection": {"instanceId": "opencode", "model": "kilo-free/kilo-auto/free"},
+  "providerInstances": {"opencode": {"driver": "opencode", "enabled": true}}
+}
