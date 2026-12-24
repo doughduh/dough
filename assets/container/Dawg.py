@@ -22,7 +22,7 @@ RUN pacman -Syu --noconfirm && \
     pacman -S --noconfirm base-devel git gcc python fish nushell eza sudo curl github-cli ouch zip \
         nodejs npm bun xdg-desktop-portal \
         jdk21-openjdk jdk25-openjdk \
-        grim chromium mesa libglvnd wl-clipboard ttf-dejavu ttf-jetbrains-mono-nerd sway wtype alacritty \
+        grim chromium mesa libglvnd wl-clipboard ttf-dejavu ttf-jetbrains-mono-nerd sway wtype \
         libxkbcommon-x11 libxcb \
         procps-ng croc  chafa ripgrep fd \
         zig clang unzip p7zip unrar xz bzip2 zstd lz4 libarchive zed vulkan-swrast && \
@@ -132,6 +132,8 @@ RUN curl -fsSL https://raw.githubusercontent.com/norithh/dpath/main/install.sh |
 RUN curl -fsSL https://raw.githubusercontent.com/norithh/lantern/main/install.sh | sh
 
 RUN curl -fsSL https://raw.githubusercontent.com/norithh/yoink/cli/install.sh | sh
+
+RUN curl -fsSL https://raw.githubusercontent.com/norithh/unn/main/install.sh | sh
 
 RUN mkdir -p /home/norith/.local/bin \
     && curl -fsSL https://github.com/0CYBER/horizon-free/releases/latest/download/horizon-launcher-linux-x86_64.tar.gz \
