@@ -135,6 +135,14 @@ RUN curl -fsSL https://raw.githubusercontent.com/norithh/yoink/cli/install.sh | 
 
 RUN curl -fsSL https://raw.githubusercontent.com/norithh/unn/main/install.sh | sh
 
+RUN mkdir -p /home/norith/.local/share/applications && \
+    for n in zed zeditor; do \
+      printf '#!/bin/sh\nZED_ALLOW_EMULATED_GPU=1 exec /usr/bin/%s "$@"\n' $n > /home/norith/.local/bin/$n; \
+      chmod +x /home/norith/.local/bin/$n; \
+    done && \
+    sed 's|^Exec=.*|Exec=env ZED_ALLOW_EMULATED_GPU=1 /usr/bin/zeditor %U|' /usr/share/applications/dev.zed.Zed.desktop \
+      > /home/norith/.local/share/applications/dev.zed.Zed.desktop
+
 RUN mkdir -p /home/norith/.local/bin \
     && curl -fsSL https://github.com/0CYBER/horizon-free/releases/latest/download/horizon-launcher-linux-x86_64.tar.gz \
        | tar xz -C /home/norith/.local/bin \
@@ -272,7 +280,9 @@ def ensure_container():
         inside("bash", "-c", 'printf %s "$1" > ~/.config/chromium-flags.conf', "_", CHROMIUM_FLAGS)
         inside("bash", "-c", 'mkdir -p ~/.config/maia && printf %s "$1" > ~/.config/maia/config.json', "_",
                (HERE / "maia.json").read_text())
-        for name, path in (("opencode.json", "~/.config/opencode/opencode.json"), ("t3.json", "~/.t3/userdata/settings.json")):
+        inside("bash", "-c", 'mkdir -p ~/.config/unn && printf %s "$1" > ~/.config/unn/unn.ini', "_",
+               (HERE / "unn.ini").read_text())
+        for name, path in (("zed.json", "~/.config/zed/settings.json"), ("opencode.json", "~/.config/opencode/opencode.json"), ("t3.json", "~/.t3/userdata/settings.json")):
             inside("bash", "-c", f'[ -e {path} ] || {{ mkdir -p "$(dirname {path})" && printf %s "$1" > {path}; }}', "_",
                    (HERE / name).read_text())
         refresh_kilo()
