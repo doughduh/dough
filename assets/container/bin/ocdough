@@ -4,6 +4,7 @@
   ocdough                          show status
   ocdough start|stop backend|proxy
   ocdough start backend tunnel     backend for another machine, opens a trycloudflare URL
+  ocdough machine create|list|stop   backend on a GitHub runner (6h), see ocdough machine
   ocdough share                    show the line (c copies) that adds this backend to a proxy
   ocdough add URL PASSWORD [name]  add a backend to the proxy
   ocdough rm NAME                  remove a backend
@@ -1380,6 +1381,133 @@ Check and fix:
 """
 
 
+MREPO = "doughduh/dough"
+MHOURS = 6
+
+
+def mgh(*args):
+    return subprocess.run(["gh", *args, "-R", MREPO], capture_output=True, text=True)
+
+
+def mlatest():
+    r = mgh("run", "list", "-w", "Machine.yml", "-L", "1", "--json", "databaseId")
+    try:
+        return str(json.loads(r.stdout)[0]["databaseId"])
+    except (ValueError, IndexError, KeyError):
+        return None
+
+
+def macct():
+    """pick the gh account for this command, the one used last comes first"""
+    r = subprocess.run(["gh", "auth", "status", "--json", "hosts"], capture_output=True, text=True)
+    try:
+        names = [a["login"] for a in json.loads(r.stdout)["hosts"]["github.com"]]
+    except (ValueError, KeyError):
+        return
+    f = CACHE + "/gh-account"
+    try:
+        last = open(f).read().strip()
+    except OSError:
+        last = ""
+    names.sort(key=lambda n: n != last)
+    if len(names) > 1:
+        if sys.stdin.isatty():
+            print("Which GitHub account?")
+            for i, n in enumerate(names, 1):
+                print(f"  {i}) {n}")
+            pick = input("number [1]: ").strip() or "1"
+            if not (pick.isdigit() and 0 < int(pick) <= len(names)):
+                sys.exit("cancelled")
+            names = [names[int(pick) - 1]]
+        else:
+            names = names[:1]
+    if not names:
+        return
+    os.makedirs(CACHE, exist_ok=True)
+    open(f, "w").write(names[0] + "\n")
+    tok = subprocess.run(["gh", "auth", "token", "-u", names[0]], capture_output=True, text=True).stdout.strip()
+    if tok:
+        os.environ["GH_TOKEN"] = tok
+
+
+def machine(a):
+    sub = a[0] if a else ""
+    if sub == "link":
+        u = tunnel_url("server-tunnel")
+        if not u:
+            sys.exit("no backend tunnel")
+        return print(u, load_cfg()["server_password"])
+    if sub in ("create", "stop"):
+        macct()
+    if sub == "create":
+        import tempfile
+        before = mlatest()
+        r = mgh("workflow", "run", "Machine.yml")
+        if r.returncode:
+            sys.exit(r.stderr.strip() or "could not start the workflow (needs a gh login with actions write)")
+        rid = None
+        for _ in range(30):
+            time.sleep(2)
+            rid = mlatest()
+            if rid and rid != before:
+                break
+        else:
+            sys.exit("the run did not show up, check: gh run list -R " + MREPO)
+        print(f"run #{rid} started, waiting for the tunnel (about 1 minute)", flush=True)
+        tmp = tempfile.mkdtemp()
+        started = time.time()
+        found = None
+        while time.time() - started < 600:
+            time.sleep(5)
+            st = mgh("run", "view", rid, "--json", "status,conclusion")
+            if st.returncode == 0 and json.loads(st.stdout)["status"] == "completed":
+                sys.exit(f"run #{rid} ended before the link was ready: gh run view {rid} -R {MREPO} --log-failed")
+            mgh("run", "download", rid, "-n", f"machine-link-{rid}", "-D", tmp)
+            try:
+                found = open(tmp + "/url.txt").read().split()
+                break
+            except OSError:
+                pass
+        shutil.rmtree(tmp, ignore_errors=True)
+        if not found:
+            sys.exit(f"no link after 10 minutes: gh run view {rid} -R {MREPO}")
+        url, pw = found[0], found[1]
+        print(f"machine ready: {url}")
+        if sys.stdin.isatty() and input("Add to proxy? [y/N] ").strip().lower() == "y":
+            name = f"machine-{rid}"
+            print(add_backend(url, pw, name))
+            c = load_cfg()
+            for b in c["backends"]:
+                if b["name"] == name:
+                    b["run"], b["until"] = rid, started + MHOURS * 3600
+            save_cfg(c)
+        else:
+            print(f"add it later: ocdough add {url} {pw}")
+        return
+    c = load_cfg()
+    now = time.time()
+    gone = [b for b in c["backends"] if b.get("until") and b["until"] < now]
+    if gone:
+        c["backends"] = [b for b in c["backends"] if b not in gone]
+        save_cfg(c)
+        print("dropped expired: " + ", ".join(b["name"] for b in gone))
+    ms = [b for b in c["backends"] if b.get("run")]
+    if sub == "list":
+        for b in ms:
+            print(f"{b['name']}  {int((b['until'] - now) / 60)}m left")
+        return print("" if ms else "no machines")
+    if sub == "stop":
+        who = a[1] if len(a) > 1 else (ms[0]["name"] if len(ms) == 1 else "")
+        b = next((b for b in ms if b["name"] == who), None)
+        if not b:
+            sys.exit("usage: ocdough machine stop NAME")
+        mgh("run", "cancel", b["run"])
+        c["backends"] = [x for x in c["backends"] if x is not b and x["name"] != who]
+        save_cfg(c)
+        return print(f"stopped {who}")
+    sys.exit("usage: ocdough machine create|list|stop [NAME]")
+
+
 def cli(a):
     cmd, who = a[0], (a[1] if len(a) > 1 else "")
     say = lambda t: print(t, flush=True)
@@ -1390,6 +1518,8 @@ def cli(a):
         f = {("start", "backend"): lambda say: start_server(say, "tunnel" in a[2:]), ("start", "proxy"): start_proxy}.get((cmd, who))
         f(say) if f else (stop_server() if who == "backend" else stop_proxy())
         return status()
+    if cmd == "machine":
+        return machine(a[1:])
     if cmd == "share":
         u = tunnel_url("server-tunnel")
         if not (u and alive("server-tunnel", "cloudflared")):

@@ -23,6 +23,7 @@ import secrets
 import shlex
 import signal
 import struct
+import subprocess
 import termios
 import time
 from pathlib import Path
@@ -46,8 +47,9 @@ CWD = os.environ.get("DOUGH_CWD", str(HERE.parent))
 
 SCROLLBACK = 256 * 1024
 MAX_BACKLOG = 4 * 1024 * 1024
-TOKEN_TTL = 8 * 3600
+TOKEN_TTL = 30 * 24 * 3600
 MAX_TABS = 12
+NAMED_TUNNEL = "^[^ ]*cloudflared tunnel --no-autoupdate run"  # anchored so pkill spares shells that mention it
 
 RUN_ID = os.environ.get("GITHUB_RUN_ID", "")
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
@@ -76,10 +78,11 @@ STEP_LABELS = [
 ]
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _STEP_BUILDKIT = re.compile(r"^#\d+ \[\s*(\d+)/(\d+)\]\s+(.*)$")
-_OUT_LINE = re.compile(r"^#\d+ \d+\.\d+ (.+)$")
 MAX_FAILS = 5
 LOCKOUT_SECONDS = 300
 COOKIE = "dough"
+MAX_HITS = 120  # per minute per ip without cookie or token
+HITS: dict[str, tuple[int, float]] = {}
 
 FAILS: dict[str, tuple[int, float]] = {}
 
@@ -102,6 +105,28 @@ def same_origin(request: web.Request) -> bool:
     if not origin:
         return False
     return origin.split("://", 1)[-1] == request.headers.get("Host")
+
+
+def has_token(request: web.Request) -> bool:
+    given = request.headers.get("X-Dough-Token") or request.path.removeprefix("/mcp/")
+    return hmac.compare_digest(given.encode(), mcp.token(PASSWORD).encode())
+
+
+@web.middleware
+async def guard(request: web.Request, handler) -> web.StreamResponse:
+    if is_authed(request):
+        if request.method not in ("GET", "HEAD") and not same_origin(request):
+            return web.json_response({"error": "bad origin"}, status=403)
+    elif not has_token(request):
+        ip = client_ip(request)
+        now = time.monotonic()
+        for k in [k for k, (_, end) in HITS.items() if end < now]:
+            del HITS[k]
+        count, end = HITS.get(ip, (0, now + 60))
+        if count >= MAX_HITS:
+            return web.json_response({"error": "too many requests"}, status=429)
+        HITS[ip] = (count + 1, end)
+    return await handler(request)
 
 
 class Client:
@@ -218,7 +243,6 @@ class Session:
             pass
         self.pid = self.fd = None
         self.pending.clear()
-        self.scrollback.clear()
         self._wait(pid, 0)
 
     def _wait(self, pid: int, tries: int) -> None:
@@ -234,6 +258,27 @@ class Session:
         code = os.waitstatus_to_exitcode(status) if done else -1
         for c in list(self.clients):
             c.send_json({"type": "exit", "code": code})
+
+    def restart(self, name: str, cmd: str, rest: str) -> None:
+        size = struct.pack("HHHH", 30, 120, 0, 0)
+        if self.alive:
+            loop = asyncio.get_running_loop()
+            size = fcntl.ioctl(self.fd, termios.TIOCGWINSZ, size)
+            loop.remove_reader(self.fd)
+            if self.writer_on:
+                loop.remove_writer(self.fd)
+                self.writer_on = False
+            self._signal(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+            os.close(self.fd)
+            self.pid = self.fd = None
+        self.pending.clear()
+        self.name, self.cmd, self.rest = name, cmd, rest
+        self.done = self.used = False
+        for c in list(self.clients):
+            c.send_bytes(f"\x1bc\x1b]0;{name}\x07".encode())
+        rows, cols = struct.unpack("HHHH", size)[:2]
+        self.spawn(cols, rows)
 
     def write(self, data: bytes) -> None:
         if not self.alive:
@@ -301,7 +346,7 @@ def new_session(name: str = "dev", cmd: str = "", rest: str = "") -> tuple[str, 
 
 
 def tab_json(sid: str, s: Session) -> dict:
-    return {"id": sid, "num": list(SESSIONS).index(sid) + 1, "name": s.name, "alive": s.alive, "done": s.done}
+    return {"id": sid, "num": list(SESSIONS).index(sid) + 1, "name": s.name, "alive": s.alive}
 
 
 async def index(request: web.Request) -> web.Response:
@@ -329,6 +374,10 @@ async def mcp_link(request: web.Request) -> web.Response:
 async def login(request: web.Request) -> web.Response:
     if not same_origin(request):
         return web.json_response({"error": "bad origin"}, status=403)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
     ip = client_ip(request)
     now = time.monotonic()
     for k in [k for k, (_, until) in FAILS.items() if until < now]:
@@ -336,10 +385,6 @@ async def login(request: web.Request) -> web.Response:
     count, locked_until = FAILS.get(ip, (0, 0.0))
     if count >= MAX_FAILS and now < locked_until:
         return web.json_response({"error": "too many attempts, try later"}, status=429)
-    try:
-        data = await request.json()
-    except Exception:
-        data = {}
     given = str(data.get("password", "")).encode()
     if hmac.compare_digest(given, PASSWORD.encode()):
         FAILS.pop(ip, None)
@@ -379,25 +424,24 @@ async def tabs_create(request: web.Request) -> web.Response:
 
 
 async def job_create(request: web.Request) -> web.Response:
-    form = await request.post()
     if not hmac.compare_digest(request.headers.get("X-Dough-Token", ""), mcp.token(PASSWORD)):
         return web.Response(status=401)
+    form = await request.post()
     cmd, cwd = str(form.get("cmd", "")).strip(), str(form.get("cwd", ""))
     if not cmd:
         return web.Response(status=400)
-    if len(SESSIONS) >= MAX_TABS:
-        old = next((i for i, s in SESSIONS.items() if s.done and not s.used), None)
-        if old:
-            SESSIONS.pop(old).shutdown()
-    if len(SESSIONS) >= MAX_TABS:
+    sid = next((i for i, s in SESSIONS.items() if s.done and not s.used), None)
+    if not sid and len(SESSIONS) >= MAX_TABS:
         return web.Response(status=429, text=f"max {MAX_TABS} tabs")
     cwd = cwd if cwd.startswith("/") else mcp.WORKDIR
-    inner = f"printf '\\033[2m$ %s\\033[0m\\n' {shlex.quote(cmd)}; bash -c {shlex.quote(cmd)}; printf '\\033]777;done\\007'; exec fish"
+    sid = sid or new_session()[0]
+    pid = f"/tmp/job-{sid}.pid"
+    # killing docker exec leaves the old shell running inside the container
+    inner = f"[ -f {pid} ] && kill -HUP $(cat {pid}) 2>/dev/null; echo $$ > {pid}; printf '\\033[2m$ %s\\033[0m\\n' {shlex.quote(cmd)}; bash -c {shlex.quote(cmd)}; printf '\\033]777;done\\007'; exec fish"
     shell = (f"docker exec -it -u {mcp.USER} -w {shlex.quote(cwd)} -e DOUGH_MCP -e COLORTERM=truecolor "
              f"-e SHELL=/usr/bin/fish {mcp.CONTAINER}")
-    sid, s = new_session(cmd[:24], f"{shell} bash -c {shlex.quote(inner)}", f"{shell} fish")
-    s.spawn(120, 30)
-    return web.Response(text=str(len(SESSIONS)))
+    SESSIONS[sid].restart(cmd[:24], f"{shell} bash -c {shlex.quote(inner)}", f"{shell} fish")
+    return web.Response(text=str(list(SESSIONS).index(sid) + 1))
 
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r")
@@ -410,7 +454,36 @@ async def job_out(request: web.Request) -> web.Response:
     n = int(request.match_info["n"])
     if not 1 <= n <= len(tabs):
         return web.Response(status=404)
-    return web.Response(text=ANSI.sub("", tabs[n - 1].scrollback.decode(errors="replace")))
+    s = tabs[n - 1]
+    state = "done" if s.done else "running" if s.alive else "exited"
+    return web.Response(text=ANSI.sub("", s.scrollback.decode(errors="replace")) + f"\n[{state}]")
+
+
+async def detach(request: web.Request) -> web.Response:
+    """Move this runner to a quick tunnel so the next one gets the fixed address."""
+    if not hmac.compare_digest(request.headers.get("X-Dough-Token", ""), mcp.token(PASSWORD)):
+        return web.Response(status=401)
+    if subprocess.run(["pgrep", "-f", NAMED_TUNNEL], stdout=subprocess.DEVNULL).returncode:
+        return web.Response(status=400, text="not on the fixed address\n")
+    log = Path.home() / "cloudflared-quick.log"
+    with log.open("w") as f:
+        proc = subprocess.Popen(
+            [str(Path.home() / "cloudflared"), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{PORT}"],
+            stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True,
+        )
+    for _ in range(45):
+        await asyncio.sleep(1)
+        if url := re.search(r"https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com", log.read_text()):
+            break
+    else:
+        proc.kill()
+        return web.Response(status=502, text="no quick tunnel, still on the fixed address\n")
+    link = f"{url[0]}/mcp/{mcp.token(PASSWORD)}"
+    (Path.home() / "mcp.link").write_text(link + "\n")
+    os.environ["DOUGH_MCP"] = link
+    # this reply may be going out through the old tunnel
+    asyncio.get_running_loop().call_later(10, subprocess.run, ["pkill", "-f", NAMED_TUNNEL])
+    return web.Response(text=url[0] + "\n")
 
 
 async def tabs_close(request: web.Request) -> web.Response:
@@ -454,21 +527,17 @@ def build_progress() -> dict:
         return {"state": "ready"}
 
     step = total = 0
-    cmd = last = ""
+    cmd = ""
     for l in lines:
         m = _STEP_BUILDKIT.match(l)
         if m:
             step, total, cmd = int(m.group(1)), int(m.group(2)), m.group(3)
-            last = ""
-        m = _OUT_LINE.match(l)
-        if m:
-            last = m.group(1)
 
     if any(l.startswith(("Image built.", "Starting container")) for l in lines):
         return {"state": "starting"}
     if total:
         label = next((lab for rx, lab in STEP_LABELS if re.search(rx, cmd)), cmd[:48])
-        return {"state": "building", "step": step, "of": total, "label": label, "line": last[:100]}
+        return {"state": "building", "step": step, "of": total, "label": label}
     if any(l.startswith("Building image") for l in lines):
         return {"state": "building", "label": "pulling the base image"}
     return {"state": "waiting"}
@@ -650,7 +719,7 @@ async def on_cleanup(app: web.Application) -> None:
 
 
 def make_app() -> web.Application:
-    app = web.Application()
+    app = web.Application(middlewares=[guard])
     new_session()
     app.router.add_get("/", index)
     app.router.add_get(r"/{tab:\d+}", index)
@@ -666,6 +735,7 @@ def make_app() -> web.Application:
     app.router.add_post("/api/job", job_create)
     app.router.add_get(r"/api/job/{n:\d+}", job_out)
     app.router.add_post("/api/stop", run_stop)
+    app.router.add_post("/api/detach", detach)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/display", display_root)
     app.router.add_route("*", "/display/{tail:.*}", display)

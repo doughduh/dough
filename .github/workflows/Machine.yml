@@ -1,0 +1,44 @@
+name: Machine
+
+run-name: Machine
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  Machine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      # stops the runner from killing the backend and tunnel when a step ends
+      RUNNER_TRACKING_ID: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenCode
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+
+      - name: Start backend and tunnel
+        run: |
+          python3 assets/container/bin/ocdough start backend tunnel
+          mkdir -p "$HOME/link"
+          python3 assets/container/bin/ocdough machine link > "$HOME/link/url.txt"
+
+      - name: Publish the link
+        uses: actions/upload-artifact@v7
+        with:
+          name: machine-link-${{ github.run_id }}
+          path: /home/runner/link/url.txt
+          retention-days: 1
+
+      - name: Keep runner alive
+        run: |
+          for _ in $(seq 1 70); do
+            pgrep -x cloudflared >/dev/null || { echo "tunnel is gone"; exit 1; }
+            sleep 300
+          done

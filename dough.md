@@ -14,7 +14,8 @@ Dough-container specifics. Read this when working inside the Dough container.
 - Installed: zig, cargo/rustc, node/npm/pnpm, python3, gcc, java, git, gh, rg, fd, chromium, fish, nu, bun, maia (file manager and picker), portablemc, rib, opencode, grok, pi. Not installed: go, jq, hostname.
 - Desktop: selkies at `/display` on the tunnel URL (`wayland-browser start|shot`, chromium runs `--no-sandbox`), `minecraft`.
 - `gh` has two accounts: `norithh` (default; unn, cswap, lantern, yoink) and `doughduh` (doughduh/dough). `gh auth switch --user NAME`, and switch back to `norithh` when done.
-- Jobs: `job CMD` opens a new web terminal tab (tab 1 is the main shell and can't be closed; jobs start at 2) in the same directory and prints its link. Tab links are `/<n>`, the tab's position: closing a tab renumbers the ones after it. After the command the tab drops into fish in that directory, named after it. Read it with `jobout N [LINES]` (last 256 KB, ANSI stripped).
+- `detachcf` moves this runner to a new trycloudflare link so the next workflow gets the fixed address.
+- Jobs: `job CMD` reuses a finished job tab you have not typed in, else opens a new one (tab 1 is the main shell and can't be closed; jobs start at 2) in the same directory and prints its link. Tab links are `/<n>`, the tab's position: closing a tab renumbers the ones after it. After the command the tab drops into fish in that directory, named after it. Read it with `jobout N [LINES]` (last 256 KB, ANSI stripped).
 - `get PATH` links open in the browser for images, pdf and text; everything else downloads.
 - A restart wipes `~/dev`, `/tmp`, handoff notes and jobs. Push anything worth keeping first. Tools and skills are rebuilt from `assets/container/Dawg.py`.
 - Restart only works from the owner's machine: `./start.py stop && ./start.py`. Tell them, don't try it here.

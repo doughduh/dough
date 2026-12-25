@@ -383,7 +383,7 @@ def details(cur, step, st):
         if st.get("of"):
             i, n = int(st.get("step") or 0), int(st["of"])
             rows.append(f"image step {i} of {n}")
-        return rows + [st.get("line", "")]
+        return rows
     if state == "starting":
         return ["image built, starting the container"]
     if st.get("error"):

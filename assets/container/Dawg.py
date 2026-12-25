@@ -29,7 +29,7 @@ RUN pacman -Syu --noconfirm && \
     pacman -Scc --noconfirm
 
 RUN mkdir -p /opt/selkies && \
-    curl -fsSL https://github.com/selkies-project/selkies/releases/download/2.3.1/selkies-2.3.1-x86_64-linux-gnu.tar.gz \
+    curl -fsSL https://github.com/selkies-project/selkies/releases/download/2.3.2/selkies-2.3.2-x86_64-linux-gnu.tar.gz \
     | tar -xz -C /opt/selkies --strip-components=1
 
 RUN mkdir -p /etc/chromium/policies/managed && \
@@ -74,9 +74,6 @@ FROM base
 COPY --from=rust --chown=norith:norith /home/norith /home/norith
 COPY --from=node --chown=norith:norith /home/norith /home/norith
 COPY --from=native --chown=norith:norith /home/norith /home/norith
-
-RUN curl -fsSL https://raw.githubusercontent.com/doughduh/dough/main/assets/container/bin/ocdough \
-    -o /home/norith/.local/bin/ocdough && chmod +x /home/norith/.local/bin/ocdough
 
 RUN mkdir -p /home/norith/.config/fish && \
     cat >> /home/norith/.config/fish/config.fish <<'FISHEOF'
