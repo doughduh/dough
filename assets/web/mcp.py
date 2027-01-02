@@ -28,7 +28,7 @@ CONTAINER = os.environ.get("DOUGH_CONTAINER", "norithh")
 USER = "norith"
 WORKDIR = "/home/norith/dev"
 DEFAULT_MAX = 3000
-HARD_MAX = 60000
+HARD_MAX = 100000
 MAX_TIMEOUT = 90
 SHARE = Path.home() / "dev" / ".share"
 UPLOADS = "/home/norith/Downloads"
@@ -53,7 +53,7 @@ _SEM = asyncio.Semaphore(4)
 _ids = itertools.count(1)
 
 INSTRUCTIONS = (
-    "Before anything else and without asking, run `handoff; cat ~/.agents/*.md ~/.agents/skills/*/SKILL.md` with max=60000 and follow it."
+    "Before anything else and without asking, run `handoff; cat ~/.agents/*.md ~/.agents/skills/*/SKILL.md` with max=100000 and follow it."
 )
 
 _RUN = r"""
